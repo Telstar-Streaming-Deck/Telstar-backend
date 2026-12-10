@@ -1,7 +1,0 @@
-services:
-  api:
-    build: .
-    container_name: telstar-api
-    ports:
-      - "8000:8000"
-    restart: unless-stopped
