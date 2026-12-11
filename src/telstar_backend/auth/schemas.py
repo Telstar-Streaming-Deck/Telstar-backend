@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field
 
 from telstar_backend.core.email import OtpPurpose
 from telstar_backend.users.models import USERNAME_PATTERN
@@ -24,41 +24,13 @@ class LoginRequest(BaseModel):
 
 
 class _IdentifierInput(BaseModel):
-    """Base schema accepting username, email, user_id (UUID), or generic identifier."""
+    """Base schema accepting a single identifier (username, email, or UUID PK)."""
 
-    identifier: str | None = Field(default=None, min_length=1, max_length=255)
-    user_id: uuid.UUID | None = None
-    email: EmailStr | None = None
-    username: str | None = Field(default=None, min_length=3, max_length=30, pattern=USERNAME_PATTERN)
-
-    @model_validator(mode="after")
-    def validate_single_lookup_key(self) -> _IdentifierInput:
-        provided = [
-            name
-            for name, val in (
-                ("identifier", self.identifier),
-                ("user_id", self.user_id),
-                ("email", self.email),
-                ("username", self.username),
-            )
-            if val is not None
-        ]
-        if len(provided) != 1:
-            raise ValueError(
-                "Provide exactly one of 'identifier', 'user_id', 'email', or 'username'."
-            )
-        return self
+    identifier: str = Field(min_length=1, max_length=255)
 
     def resolve_lookup(self) -> tuple[Literal["id", "email", "username"], uuid.UUID | str]:
-        """Resolve provided field into `(column_kind, normalized_value)`."""
-        if self.user_id is not None:
-            return "id", self.user_id
-        if self.email is not None:
-            return "email", str(self.email).strip().lower()
-        if self.username is not None:
-            return "username", self.username.strip()
-
-        raw = (self.identifier or "").strip()
+        """Resolve `identifier` into `(column_kind, normalized_value)`."""
+        raw = self.identifier.strip()
         try:
             return "id", uuid.UUID(raw)
         except ValueError:

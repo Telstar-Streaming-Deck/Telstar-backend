@@ -338,10 +338,10 @@ def test_register_verify_email_and_login_flow(auth_client: Any) -> None:
     assert unverified_login.status_code == 403
     assert unverified_login.json()["error"]["code"] == "EMAIL_NOT_VERIFIED"
 
-    # Verify email via OTP using user_id PK
+    # Verify email via OTP using user_id PK as identifier
     verify_resp = client.post(
         "/api/v1/auth/otp/verify",
-        json={"user_id": user_id, "purpose": "verify_email", "otp": initial_otp},
+        json={"identifier": user_id, "purpose": "verify_email", "otp": initial_otp},
     )
     assert verify_resp.status_code == 200
     assert verify_resp.json()["data"] == {"verified": True, "reset_token": None}
@@ -385,7 +385,7 @@ def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
     # Immediate re-request hits 60s cooldown
     cooldown_resp = client.post(
         "/api/v1/auth/otp/send",
-        json={"username": "bob_01", "purpose": "verify_email"},
+        json={"identifier": "bob_01", "purpose": "verify_email"},
     )
     assert cooldown_resp.status_code == 429
     assert cooldown_resp.json()["error"]["code"] == "OTP_COOLDOWN"
@@ -394,7 +394,7 @@ def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
     redis.strings.pop(f"auth:otp:cooldown:verify_email:{user_id}", None)
     resend_resp = client.post(
         "/api/v1/auth/otp/send",
-        json={"email": "bob@example.com", "purpose": "verify_email"},
+        json={"identifier": "bob@example.com", "purpose": "verify_email"},
     )
     assert resend_resp.status_code == 200
     second_otp = mailer.sent[1]["otp"]
@@ -432,7 +432,7 @@ def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
     # Unknown user returns generic 200 to prevent enumeration
     anon_resp = client.post(
         "/api/v1/auth/otp/send",
-        json={"email": "nobody@example.com", "purpose": "password_reset"},
+        json={"identifier": "nobody@example.com", "purpose": "password_reset"},
     )
     assert anon_resp.status_code == 200
 
@@ -452,7 +452,7 @@ def test_refresh_logout_password_reset_and_change_flow(auth_client: Any) -> None
     client.post(
         "/api/v1/auth/otp/verify",
         json={
-            "email": "carol@example.com",
+            "identifier": "carol@example.com",
             "purpose": "verify_email",
             "otp": mailer.sent[0]["otp"],
         },
@@ -559,7 +559,7 @@ def test_username_change_60_day_cooldown_independent_of_password_change(
     client.post(
         "/api/v1/auth/otp/verify",
         json={
-            "email": "dave@example.com",
+            "identifier": "dave@example.com",
             "purpose": "verify_email",
             "otp": mailer.sent[0]["otp"],
         },
@@ -688,7 +688,7 @@ def test_otp_and_cooldown_remain_in_redis_even_if_email_fails(auth_client: Any) 
     # Immediate re-request still hits 60s cooldown
     cd = client.post(
         "/api/v1/auth/otp/send",
-        json={"email": "eve@example.com", "purpose": "verify_email"},
+        json={"identifier": "eve@example.com", "purpose": "verify_email"},
     )
     assert cd.status_code == 429
     assert cd.json()["error"]["code"] == "OTP_COOLDOWN"
@@ -696,7 +696,7 @@ def test_otp_and_cooldown_remain_in_redis_even_if_email_fails(auth_client: Any) 
     # Attempt limit (5 tries) still decrements normally
     bad_try = client.post(
         "/api/v1/auth/otp/verify",
-        json={"email": "eve@example.com", "purpose": "verify_email", "otp": "000000"},
+        json={"identifier": "eve@example.com", "purpose": "verify_email", "otp": "000000"},
     )
     assert bad_try.status_code == 400
     assert "4 attempt(s) remaining" in bad_try.json()["error"]["details"]
