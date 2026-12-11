@@ -47,6 +47,26 @@ class Settings(BaseSettings):
     CSRF_REQUIRE_ORIGIN: bool = True
     CSRF_SECRET_KEY: str | None = None
 
+    # OTP, Password Reset & Account Policies
+    OTP_TTL_SECONDS: int = 300
+    OTP_COOLDOWN_SECONDS: int = 60
+    OTP_MAX_ATTEMPTS: int = 5
+    PASSWORD_RESET_TOKEN_TTL_SECONDS: int = 900
+    UNVERIFIED_USER_TTL_MINUTES: int = 60
+    UNVERIFIED_CLEANUP_INTERVAL_SECONDS: int = 300
+    USERNAME_CHANGE_COOLDOWN_DAYS: int = 60
+
+    # SMTP (Resend)
+    SMTP_HOST: str = "smtp.resend.com"
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = "resend"
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = "noreply@mail.telstar.live"
+    SMTP_FROM_NAME: str = "Telstar"
+    SMTP_USE_TLS: bool = True
+    SMTP_USE_SSL: bool = False
+    SMTP_TIMEOUT_SECONDS: int = 10
+
     @property
     def is_cookie_secure(self) -> bool:
         """Return whether auth cookies require HTTPS."""

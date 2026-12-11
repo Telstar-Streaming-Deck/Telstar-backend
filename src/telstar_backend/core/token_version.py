@@ -276,10 +276,15 @@ async def get_current_user(
     payload: Annotated[dict[str, Any], Depends(require_valid_access_payload)],
     db: DbSession,
 ) -> User:
-    """FastAPI dependency returning the authenticated, active User for the access token."""
+    """FastAPI dependency returning the authenticated, active, verified User."""
     user_id = uuid.UUID(payload["sub"])
     user = await db.get(User, user_id)
-    if user is None or not user.is_active or user.token_version != payload["tv"]:
+    if (
+        user is None
+        or not user.is_active
+        or not user.is_verified
+        or user.token_version != payload["tv"]
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials.",

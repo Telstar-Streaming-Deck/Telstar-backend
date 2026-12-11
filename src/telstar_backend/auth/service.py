@@ -1,0 +1,543 @@
+import asyncio
+import hashlib
+import hmac
+import logging
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from fastapi import Response, status
+from redis.asyncio import Redis
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from telstar_backend.auth.schemas import AccessTokenData, OtpVerifyData
+from telstar_backend.core.config import settings
+from telstar_backend.core.csrf import clear_auth_cookies, set_auth_cookies
+from telstar_backend.core.email import EmailDeliveryError, EmailService, OtpPurpose
+from telstar_backend.core.responses import AppError
+from telstar_backend.core.security import (
+    create_access_token,
+    create_refresh_token,
+    hash_password,
+    verify_password,
+)
+from telstar_backend.core.token_version import revoke_user_tokens
+from telstar_backend.users.models import User
+
+logger = logging.getLogger(__name__)
+
+_DUMMY_PASSWORD_HASH = hash_password("telstar-dummy-timing-guard")
+
+_STORE_OTP_SCRIPT = """
+redis.call('DEL', KEYS[1])
+redis.call('HSET', KEYS[1], 'code_hash', ARGV[1], 'attempts_left', ARGV[2])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+redis.call('SET', KEYS[2], '1', 'EX', tonumber(ARGV[4]))
+return 1
+"""
+
+_VERIFY_OTP_SCRIPT = """
+local key = KEYS[1]
+local submitted_hash = ARGV[1]
+local stored_hash = redis.call('HGET', key, 'code_hash')
+if not stored_hash then
+    return {-1, 0}
+end
+local attempts = tonumber(redis.call('HGET', key, 'attempts_left') or '0')
+if attempts <= 0 then
+    redis.call('DEL', key)
+    return {-2, 0}
+end
+if stored_hash == submitted_hash then
+    redis.call('DEL', key)
+    return {1, attempts}
+end
+local remaining = redis.call('HINCRBY', key, 'attempts_left', -1)
+if remaining <= 0 then
+    redis.call('DEL', key)
+    return {-2, 0}
+end
+return {0, remaining}
+"""
+
+
+def _otp_data_key(purpose: OtpPurpose, user_id: uuid.UUID) -> str:
+    return f"auth:otp:data:{purpose}:{user_id}"
+
+
+def _otp_cooldown_key(purpose: OtpPurpose, user_id: uuid.UUID) -> str:
+    return f"auth:otp:cooldown:{purpose}:{user_id}"
+
+
+def _reset_token_key(raw_token: str) -> str:
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    return f"auth:pwd_reset:{token_hash}"
+
+
+def _hash_otp(purpose: OtpPurpose, user_id: uuid.UUID, otp: str) -> str:
+    secret = settings.JWT_SECRET_KEY.encode("utf-8")
+    msg = f"otp-v1:{purpose}:{user_id}:{otp}".encode()
+    return hmac.new(secret, msg, hashlib.sha256).hexdigest()
+
+
+async def find_user_by_lookup(
+    db: AsyncSession,
+    kind: str,
+    value: uuid.UUID | str,
+) -> User | None:
+    """Fetch a user by `id`, normalized `email`, or `username`."""
+    if kind == "id":
+        stmt = select(User).where(User.id == value)
+    elif kind == "email":
+        stmt = select(User).where(User.email == value)
+    else:
+        stmt = select(User).where(User.username == value)
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def find_user_by_login_identifier(
+    db: AsyncSession,
+    identifier: str,
+) -> User | None:
+    """Fetch a user by email (if `@` present) or username."""
+    cleaned = identifier.strip()
+    if "@" in cleaned:
+        stmt = select(User).where(User.email == cleaned.lower())
+    else:
+        stmt = select(User).where(User.username == cleaned)
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+def issue_session_tokens(
+    *,
+    user_id: uuid.UUID,
+    token_version: int,
+    response: Response,
+) -> AccessTokenData:
+    """Create access/refresh tokens, set auth cookies, and return body token data."""
+    access_token, _ = create_access_token(str(user_id), token_version=token_version)
+    refresh_token, refresh_jti = create_refresh_token(str(user_id), token_version=token_version)
+    csrf_token = set_auth_cookies(response, refresh_token, refresh_jti)
+    return AccessTokenData(access=access_token, csrf_token=csrf_token)
+
+
+async def send_otp_for_user(
+    *,
+    user: User,
+    purpose: OtpPurpose,
+    redis: Redis,
+    email_service: EmailService,
+) -> None:
+    """Generate and email a 6-digit OTP, enforcing 60s cooldown and 5m TTL."""
+    cooldown_key = _otp_cooldown_key(purpose, user.id)
+    cooldown_ttl = await redis.ttl(cooldown_key)
+    if cooldown_ttl is not None and cooldown_ttl > 0:
+        raise AppError(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="OTP_COOLDOWN",
+            message="Please wait before requesting another OTP.",
+            details=f"Retry after {cooldown_ttl} second(s).",
+            headers={"Retry-After": str(cooldown_ttl)},
+        )
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    otp_hash = _hash_otp(purpose, user.id, otp)
+    data_key = _otp_data_key(purpose, user.id)
+
+    await redis.eval(
+        _STORE_OTP_SCRIPT,
+        2,
+        data_key,
+        cooldown_key,
+        otp_hash,
+        settings.OTP_MAX_ATTEMPTS,
+        settings.OTP_TTL_SECONDS,
+        settings.OTP_COOLDOWN_SECONDS,
+    )
+
+    try:
+        await email_service.send_otp_email(to_email=user.email, otp=otp, purpose=purpose)
+    except EmailDeliveryError as exc:
+        await redis.delete(data_key, cooldown_key)
+        raise AppError(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="EMAIL_DELIVERY_FAILED",
+            message="Failed to send OTP email.",
+            details=str(exc),
+        ) from exc
+
+
+async def register_user(
+    *,
+    email: str,
+    username: str,
+    password: str,
+    db: AsyncSession,
+    redis: Redis,
+    email_service: EmailService,
+) -> tuple[User, bool]:
+    """Create an unverified user account and attempt to send initial verification OTP."""
+    normalized_email = email.strip().lower()
+    cleaned_username = username.strip()
+
+    existing = (
+        await db.execute(
+            select(User.email, User.username).where(
+                (User.email == normalized_email) | (User.username == cleaned_username)
+            )
+        )
+    ).all()
+    for row in existing:
+        if row.email == normalized_email:
+            raise AppError(
+                status_code=status.HTTP_409_CONFLICT,
+                code="EMAIL_ALREADY_EXISTS",
+                message="Email is already registered.",
+            )
+        if row.username == cleaned_username:
+            raise AppError(
+                status_code=status.HTTP_409_CONFLICT,
+                code="USERNAME_TAKEN",
+                message="Username is already taken.",
+            )
+
+    hashed_pw = await asyncio.to_thread(hash_password, password)
+    user = User(
+        email=normalized_email,
+        username=cleaned_username,
+        hashed_password=hashed_pw,
+        is_active=True,
+        is_verified=False,
+    )
+    db.add(user)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="ACCOUNT_CONFLICT",
+            message="Email or username is already registered.",
+        ) from exc
+    await db.refresh(user)
+
+    otp_sent = True
+    try:
+        await send_otp_for_user(
+            user=user,
+            purpose="verify_email",
+            redis=redis,
+            email_service=email_service,
+        )
+    except AppError as exc:
+        logger.warning("Initial verification OTP delivery failed for %s: %s", user.id, exc.details)
+        otp_sent = False
+
+    return user, otp_sent
+
+
+async def authenticate_user(
+    *,
+    identifier: str,
+    password: str,
+    db: AsyncSession,
+) -> User:
+    """Validate credentials and ensure the user account is active and verified."""
+    user = await find_user_by_login_identifier(db, identifier)
+    password_hash = user.hashed_password if user is not None else _DUMMY_PASSWORD_HASH
+    valid = await asyncio.to_thread(verify_password, password, password_hash)
+
+    if user is None or not valid:
+        raise AppError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_CREDENTIALS",
+            message="Invalid credentials.",
+        )
+    if not user.is_active:
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="ACCOUNT_DISABLED",
+            message="User account is disabled.",
+        )
+    if not user.is_verified:
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="EMAIL_NOT_VERIFIED",
+            message="Email address is not verified.",
+        )
+    return user
+
+
+async def request_otp(
+    *,
+    lookup_kind: str,
+    lookup_value: uuid.UUID | str,
+    purpose: OtpPurpose,
+    db: AsyncSession,
+    redis: Redis,
+    email_service: EmailService,
+) -> None:
+    """Send an OTP if an eligible user exists; suppress existence leaks on unknown targets."""
+    user = await find_user_by_lookup(db, lookup_kind, lookup_value)
+    if user is None:
+        return
+    if purpose == "verify_email" and user.is_verified:
+        return
+    if purpose == "password_reset" and (not user.is_active or not user.is_verified):
+        return
+
+    await send_otp_for_user(
+        user=user,
+        purpose=purpose,
+        redis=redis,
+        email_service=email_service,
+    )
+
+
+async def verify_otp(
+    *,
+    lookup_kind: str,
+    lookup_value: uuid.UUID | str,
+    purpose: OtpPurpose,
+    otp: str,
+    db: AsyncSession,
+    redis: Redis,
+) -> OtpVerifyData:
+    """Verify a 6-digit OTP atomically (5 max attempts) and perform the purpose action."""
+    user = await find_user_by_lookup(db, lookup_kind, lookup_value)
+    if user is None:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_OTP",
+            message="Invalid or expired OTP.",
+        )
+
+    if purpose == "verify_email" and user.is_verified:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="ALREADY_VERIFIED",
+            message="Account is already verified.",
+        )
+    if purpose == "password_reset" and (not user.is_active or not user.is_verified):
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_OTP",
+            message="Invalid or expired OTP.",
+        )
+
+    submitted_hash = _hash_otp(purpose, user.id, otp)
+    result_code, remaining = await redis.eval(
+        _VERIFY_OTP_SCRIPT,
+        1,
+        _otp_data_key(purpose, user.id),
+        submitted_hash,
+    )
+
+    if int(result_code) == -1:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="OTP_EXPIRED_OR_MISSING",
+            message="Invalid or expired OTP.",
+        )
+    if int(result_code) == -2:
+        raise AppError(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="OTP_MAX_ATTEMPTS",
+            message="Maximum OTP verification attempts exceeded.",
+            details="Please request a new OTP.",
+        )
+    if int(result_code) == 0:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_OTP",
+            message="Invalid OTP.",
+            details=f"Incorrect OTP. {int(remaining)} attempt(s) remaining.",
+        )
+
+    if purpose == "verify_email":
+        user.is_verified = True
+        await db.commit()
+        return OtpVerifyData(verified=True, reset_token=None)
+
+    raw_reset_token = secrets.token_urlsafe(32)
+    await redis.set(
+        _reset_token_key(raw_reset_token),
+        str(user.id),
+        ex=settings.PASSWORD_RESET_TOKEN_TTL_SECONDS,
+    )
+    return OtpVerifyData(verified=True, reset_token=raw_reset_token)
+
+
+async def reset_password(
+    *,
+    reset_token: str,
+    new_password: str,
+    db: AsyncSession,
+    redis: Redis,
+) -> None:
+    """Consume a single-use reset token, update password, and revoke existing sessions."""
+    user_id_raw = await redis.getdel(_reset_token_key(reset_token))
+    if user_id_raw is None:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_RESET_TOKEN",
+            message="Invalid or expired password reset token.",
+        )
+
+    try:
+        user_id = uuid.UUID(user_id_raw)
+    except ValueError as exc:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_RESET_TOKEN",
+            message="Invalid or expired password reset token.",
+        ) from exc
+
+    user = await db.get(User, user_id)
+    if user is None or not user.is_active or not user.is_verified:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_RESET_TOKEN",
+            message="Invalid or expired password reset token.",
+        )
+
+    user.hashed_password = await asyncio.to_thread(hash_password, new_password)
+    await db.commit()
+    await revoke_user_tokens(user.id, db, redis)
+
+
+async def change_password(
+    *,
+    user: User,
+    old_password: str,
+    new_password: str,
+    db: AsyncSession,
+    redis: Redis,
+    response: Response,
+) -> AccessTokenData:
+    """Verify current password, update password, revoke old tokens, and rotate current session."""
+    valid = await asyncio.to_thread(verify_password, old_password, user.hashed_password)
+    if not valid:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_PASSWORD",
+            message="Current password is incorrect.",
+        )
+    if old_password == new_password:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="PASSWORD_UNCHANGED",
+            message="New password must differ from current password.",
+        )
+
+    user.hashed_password = await asyncio.to_thread(hash_password, new_password)
+    await db.commit()
+    new_tv = await revoke_user_tokens(user.id, db, redis)
+    return issue_session_tokens(user_id=user.id, token_version=new_tv, response=response)
+
+
+async def refresh_session(
+    *,
+    refresh_payload: dict[str, object],
+    db: AsyncSession,
+    response: Response,
+) -> AccessTokenData:
+    """Validate active/verified user from refresh payload and issue fresh tokens."""
+    user_id = uuid.UUID(str(refresh_payload["sub"]))
+    user = await db.get(User, user_id)
+    if (
+        user is None
+        or not user.is_active
+        or not user.is_verified
+        or user.token_version != refresh_payload["tv"]
+    ):
+        clear_auth_cookies(response)
+        raise AppError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_REFRESH_TOKEN",
+            message="Could not validate refresh session.",
+        )
+    return issue_session_tokens(
+        user_id=user.id,
+        token_version=user.token_version,
+        response=response,
+    )
+
+
+async def logout_user(
+    *,
+    refresh_payload: dict[str, object],
+    db: AsyncSession,
+    redis: Redis,
+    response: Response,
+) -> None:
+    """Revoke all user tokens via token_version increment and clear auth cookies."""
+    user_id = uuid.UUID(str(refresh_payload["sub"]))
+    try:
+        await revoke_user_tokens(user_id, db, redis)
+    finally:
+        clear_auth_cookies(response)
+
+
+async def change_username(
+    *,
+    user: User,
+    new_username: str,
+    db: AsyncSession,
+) -> User:
+    """Update username subject to a dedicated 60-day cooldown via `username_changed_at`."""
+    cleaned = new_username.strip()
+    if cleaned == user.username:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="USERNAME_UNCHANGED",
+            message="New username must differ from current username.",
+        )
+
+    now = datetime.now(UTC)
+    if user.username_changed_at is not None:
+        next_allowed = user.username_changed_at + timedelta(
+            days=settings.USERNAME_CHANGE_COOLDOWN_DAYS
+        )
+        if now < next_allowed:
+            raise AppError(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                code="USERNAME_COOLDOWN",
+                message="Username was changed recently.",
+                details=f"You can change your username again after {next_allowed.isoformat()}.",
+            )
+
+    conflict = (
+        await db.execute(select(User.id).where(User.username == cleaned))
+    ).scalar_one_or_none()
+    if conflict is not None:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="USERNAME_TAKEN",
+            message="Username is already taken.",
+        )
+
+    user.username = cleaned
+    user.username_changed_at = now
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="USERNAME_TAKEN",
+            message="Username is already taken.",
+        ) from exc
+    await db.refresh(user)
+    return user
+
+
+async def cleanup_unverified_users(db: AsyncSession) -> int:
+    """Delete unverified accounts older than `UNVERIFIED_USER_TTL_MINUTES`."""
+    cutoff = datetime.now(UTC) - timedelta(minutes=settings.UNVERIFIED_USER_TTL_MINUTES)
+    stmt = delete(User).where(User.is_verified.is_(False), User.created_at < cutoff)
+    result = await db.execute(stmt)
+    await db.commit()
+    return int(result.rowcount or 0)

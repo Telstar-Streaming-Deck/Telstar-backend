@@ -78,6 +78,11 @@ class User(Base):
         server_default="0",
         nullable=False,
     )
+    username_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=None,
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
