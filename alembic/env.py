@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from alembic import context
 from telstar_backend.core.config import settings
 from telstar_backend.core.database import Base
-from telstar_backend.users import models as _users_models
+from telstar_backend.users import models as _users_models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

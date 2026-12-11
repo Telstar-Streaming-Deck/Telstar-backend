@@ -31,3 +31,6 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+
+[tool.ruff]
+extend-exclude = ["alembic/versions"]
