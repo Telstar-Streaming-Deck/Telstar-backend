@@ -6,6 +6,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Integer,
     String,
     Uuid,
     false,
@@ -69,6 +70,12 @@ class User(Base):
         Boolean,
         default=False,
         server_default=false(),
+        nullable=False,
+    )
+    token_version: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
         nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(

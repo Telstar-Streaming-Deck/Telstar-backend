@@ -30,6 +30,29 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    TOKEN_VERSION_CACHE_TTL_SECONDS: int = 7 * 24 * 60 * 60
+    TOKEN_REVOCATION_LOCK_TTL_SECONDS: int = 10
+    TOKEN_REVOCATION_WAIT_TIMEOUT_SECONDS: float = 0.5
+
+    # Auth Cookies & CSRF
+    AUTH_PREFIX: str = "/api/v1/auth"
+    REFRESH_COOKIE_NAME: str = "refresh_token"
+    REFRESH_COOKIE_PATH: str = "/api/v1/auth"
+    CSRF_COOKIE_NAME: str = "csrf_token"
+    CSRF_COOKIE_PATH: str = "/"
+    CSRF_COOKIE_DOMAIN: str | None = None
+    CSRF_HEADER_NAME: str = "X-CSRF-Token"
+    COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    COOKIE_SECURE: bool | None = None
+    CSRF_REQUIRE_ORIGIN: bool = True
+    CSRF_SECRET_KEY: str | None = None
+
+    @property
+    def is_cookie_secure(self) -> bool:
+        """Return whether auth cookies require HTTPS."""
+        if self.COOKIE_SECURE is not None:
+            return self.COOKIE_SECURE
+        return self.ENVIRONMENT != "local"
 
 
 @lru_cache

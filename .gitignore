@@ -1,10 +1,10 @@
 # Python Artifacts 
 __pycache__/
+.ruff_cache/
+.pytest_cache/
 
 #Virtual environments
 .venv/
 
 # Environment variables
 .env
-
-.ruff_cache/
