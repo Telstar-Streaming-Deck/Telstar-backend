@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telstar_backend.auth.schemas import AccessTokenData, OtpVerifyData
 from telstar_backend.core.config import settings
 from telstar_backend.core.csrf import clear_auth_cookies, set_auth_cookies
-from telstar_backend.core.email import EmailDeliveryError, EmailService, OtpPurpose
+from telstar_backend.core.email import EmailService, OtpPurpose
 from telstar_backend.core.responses import AppError
 from telstar_backend.core.security import (
     create_access_token,
@@ -31,11 +31,15 @@ logger = logging.getLogger(__name__)
 _DUMMY_PASSWORD_HASH = hash_password("telstar-dummy-timing-guard")
 
 _STORE_OTP_SCRIPT = """
+local cd_ttl = redis.call('TTL', KEYS[2])
+if cd_ttl and cd_ttl > 0 then
+    return cd_ttl
+end
 redis.call('DEL', KEYS[1])
 redis.call('HSET', KEYS[1], 'code_hash', ARGV[1], 'attempts_left', ARGV[2])
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 redis.call('SET', KEYS[2], '1', 'EX', tonumber(ARGV[4]))
-return 1
+return 0
 """
 
 _VERIFY_OTP_SCRIPT = """
@@ -130,11 +134,11 @@ async def _send_otp_background(
     otp: str,
     purpose: OtpPurpose,
 ) -> None:
-    """Send an OTP email in a FastAPI background task, logging delivery failures."""
+    """Send an OTP email in a FastAPI background task, logging any delivery failure."""
     try:
         await email_service.send_otp_email(to_email=to_email, otp=otp, purpose=purpose)
-    except EmailDeliveryError as exc:
-        logger.error("Background OTP email delivery failed for %s (%s): %s", to_email, purpose, exc)
+    except Exception:
+        logger.exception("Background OTP email delivery failed for %s (%s)", to_email, purpose)
 
 
 async def send_otp_for_user(
@@ -147,8 +151,23 @@ async def send_otp_for_user(
 ) -> None:
     """Generate a 6-digit OTP, enforce 60s cooldown / 5m TTL, and queue SMTP delivery."""
     cooldown_key = _otp_cooldown_key(purpose, user.id)
-    cooldown_ttl = await redis.ttl(cooldown_key)
-    if cooldown_ttl is not None and cooldown_ttl > 0:
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    otp_hash = _hash_otp(purpose, user.id, otp)
+    data_key = _otp_data_key(purpose, user.id)
+
+    cooldown_ttl = int(
+        await redis.eval(
+            _STORE_OTP_SCRIPT,
+            2,
+            data_key,
+            cooldown_key,
+            otp_hash,
+            settings.OTP_MAX_ATTEMPTS,
+            settings.OTP_TTL_SECONDS,
+            settings.OTP_COOLDOWN_SECONDS,
+        )
+    )
+    if cooldown_ttl > 0:
         raise AppError(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             code="OTP_COOLDOWN",
@@ -156,21 +175,6 @@ async def send_otp_for_user(
             details=f"Retry after {cooldown_ttl} second(s).",
             headers={"Retry-After": str(cooldown_ttl)},
         )
-
-    otp = f"{secrets.randbelow(1_000_000):06d}"
-    otp_hash = _hash_otp(purpose, user.id, otp)
-    data_key = _otp_data_key(purpose, user.id)
-
-    await redis.eval(
-        _STORE_OTP_SCRIPT,
-        2,
-        data_key,
-        cooldown_key,
-        otp_hash,
-        settings.OTP_MAX_ATTEMPTS,
-        settings.OTP_TTL_SECONDS,
-        settings.OTP_COOLDOWN_SECONDS,
-    )
 
     background_tasks.add_task(
         _send_otp_background,

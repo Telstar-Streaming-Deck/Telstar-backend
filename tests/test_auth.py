@@ -80,6 +80,10 @@ class AuthFakeRedis:
     async def eval(self, script: str, _numkeys: int, *keys_and_args: Any) -> Any:
         if script == _STORE_OTP_SCRIPT:
             data_key, cooldown_key, otp_hash, max_attempts, otp_ttl, cooldown_ttl = keys_and_args
+            if cooldown_key in self.strings:
+                existing_ttl = self.ttls.get(cooldown_key, -1)
+                if existing_ttl > 0:
+                    return existing_ttl
             self.hashes[data_key] = {
                 "code_hash": str(otp_hash),
                 "attempts_left": str(max_attempts),
@@ -87,7 +91,7 @@ class AuthFakeRedis:
             self.ttls[data_key] = int(otp_ttl)
             self.strings[cooldown_key] = "1"
             self.ttls[cooldown_key] = int(cooldown_ttl)
-            return 1
+            return 0
 
         if script == _VERIFY_OTP_SCRIPT:
             data_key, submitted_hash = keys_and_args
@@ -659,3 +663,40 @@ def test_validation_error_envelope_and_unverified_cleanup_job() -> None:
     assert expired_unverified.id not in db.users
     assert fresh_unverified.id in db.users
     assert old_verified.id in db.users
+
+
+def test_otp_and_cooldown_remain_in_redis_even_if_email_fails(auth_client: Any) -> None:
+    client, _db, redis, mailer = auth_client
+
+    mailer.fail_next = True
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "eve@example.com",
+            "username": "eve_01",
+            "password": "StrongPassword123!",
+        },
+    )
+    assert reg.status_code == 201
+    user_id = reg.json()["data"]["id"]
+
+    # Email failed in background, but OTP data + 60s cooldown MUST still be in Redis
+    assert f"auth:otp:data:verify_email:{user_id}" in redis.hashes
+    assert redis.hashes[f"auth:otp:data:verify_email:{user_id}"]["attempts_left"] == "5"
+    assert redis.ttls[f"auth:otp:cooldown:verify_email:{user_id}"] == 60
+
+    # Immediate re-request still hits 60s cooldown
+    cd = client.post(
+        "/api/v1/auth/otp/send",
+        json={"email": "eve@example.com", "purpose": "verify_email"},
+    )
+    assert cd.status_code == 429
+    assert cd.json()["error"]["code"] == "OTP_COOLDOWN"
+
+    # Attempt limit (5 tries) still decrements normally
+    bad_try = client.post(
+        "/api/v1/auth/otp/verify",
+        json={"email": "eve@example.com", "purpose": "verify_email", "otp": "000000"},
+    )
+    assert bad_try.status_code == 400
+    assert "4 attempt(s) remaining" in bad_try.json()["error"]["details"]
