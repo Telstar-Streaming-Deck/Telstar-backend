@@ -6,7 +6,7 @@ import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import Response, status
+from fastapi import BackgroundTasks, Response, status
 from redis.asyncio import Redis
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -123,14 +123,29 @@ def issue_session_tokens(
     return AccessTokenData(access=access_token, csrf_token=csrf_token)
 
 
+async def _send_otp_background(
+    *,
+    email_service: EmailService,
+    to_email: str,
+    otp: str,
+    purpose: OtpPurpose,
+) -> None:
+    """Send an OTP email in a FastAPI background task, logging delivery failures."""
+    try:
+        await email_service.send_otp_email(to_email=to_email, otp=otp, purpose=purpose)
+    except EmailDeliveryError as exc:
+        logger.error("Background OTP email delivery failed for %s (%s): %s", to_email, purpose, exc)
+
+
 async def send_otp_for_user(
     *,
     user: User,
     purpose: OtpPurpose,
     redis: Redis,
     email_service: EmailService,
+    background_tasks: BackgroundTasks,
 ) -> None:
-    """Generate and email a 6-digit OTP, enforcing 60s cooldown and 5m TTL."""
+    """Generate a 6-digit OTP, enforce 60s cooldown / 5m TTL, and queue SMTP delivery."""
     cooldown_key = _otp_cooldown_key(purpose, user.id)
     cooldown_ttl = await redis.ttl(cooldown_key)
     if cooldown_ttl is not None and cooldown_ttl > 0:
@@ -157,16 +172,13 @@ async def send_otp_for_user(
         settings.OTP_COOLDOWN_SECONDS,
     )
 
-    try:
-        await email_service.send_otp_email(to_email=user.email, otp=otp, purpose=purpose)
-    except EmailDeliveryError as exc:
-        await redis.delete(data_key, cooldown_key)
-        raise AppError(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            code="EMAIL_DELIVERY_FAILED",
-            message="Failed to send OTP email.",
-            details=str(exc),
-        ) from exc
+    background_tasks.add_task(
+        _send_otp_background,
+        email_service=email_service,
+        to_email=user.email,
+        otp=otp,
+        purpose=purpose,
+    )
 
 
 async def register_user(
@@ -177,8 +189,9 @@ async def register_user(
     db: AsyncSession,
     redis: Redis,
     email_service: EmailService,
-) -> tuple[User, bool]:
-    """Create an unverified user account and attempt to send initial verification OTP."""
+    background_tasks: BackgroundTasks,
+) -> User:
+    """Create an unverified user account and queue the initial verification OTP email."""
     normalized_email = email.strip().lower()
     cleaned_username = username.strip()
 
@@ -223,19 +236,14 @@ async def register_user(
         ) from exc
     await db.refresh(user)
 
-    otp_sent = True
-    try:
-        await send_otp_for_user(
-            user=user,
-            purpose="verify_email",
-            redis=redis,
-            email_service=email_service,
-        )
-    except AppError as exc:
-        logger.warning("Initial verification OTP delivery failed for %s: %s", user.id, exc.details)
-        otp_sent = False
-
-    return user, otp_sent
+    await send_otp_for_user(
+        user=user,
+        purpose="verify_email",
+        redis=redis,
+        email_service=email_service,
+        background_tasks=background_tasks,
+    )
+    return user
 
 
 async def authenticate_user(
@@ -278,6 +286,7 @@ async def request_otp(
     db: AsyncSession,
     redis: Redis,
     email_service: EmailService,
+    background_tasks: BackgroundTasks,
 ) -> None:
     """Send an OTP if an eligible user exists; suppress existence leaks on unknown targets."""
     user = await find_user_by_lookup(db, lookup_kind, lookup_value)
@@ -293,6 +302,7 @@ async def request_otp(
         purpose=purpose,
         redis=redis,
         email_service=email_service,
+        background_tasks=background_tasks,
     )
 
 

@@ -261,7 +261,8 @@ class RecordingEmailService(EmailService):
 
 @pytest.fixture
 def auth_client(monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://telstar.live"])
+    monkeypatch.setattr(settings, "ENVIRONMENT", "local")
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://example.com"])
     db = AuthFakeDb()
     redis = AuthFakeRedis()
     mailer = RecordingEmailService()
@@ -463,7 +464,7 @@ def test_refresh_logout_password_reset_and_change_flow(auth_client: Any) -> None
     # Refresh succeeds with Origin + X-CSRF-Token + cookies
     refreshed = client.post(
         "/api/v1/auth/refresh",
-        headers={"Origin": "https://telstar.live", "X-CSRF-Token": csrf1},
+        headers={"Origin": "https://example.com", "X-CSRF-Token": csrf1},
     )
     assert refreshed.status_code == 200
     csrf2 = refreshed.json()["data"]["csrf_token"]
@@ -490,7 +491,7 @@ def test_refresh_logout_password_reset_and_change_flow(auth_client: Any) -> None
     # Logout using valid refresh cookie + CSRF revokes access2 as well
     logout_resp = client.post(
         "/api/v1/auth/logout",
-        headers={"Origin": "https://telstar.live", "X-CSRF-Token": csrf3},
+        headers={"Origin": "https://example.com", "X-CSRF-Token": csrf3},
     )
     assert logout_resp.status_code == 200
     assert db.users[uuid.UUID(user_id)].token_version == 2

@@ -94,6 +94,7 @@ def test_cookie_attributes_local_vs_production(monkeypatch: pytest.MonkeyPatch) 
     app = _build_test_app(_StubDb(), _StubRedis())
 
     # Local defaults: Secure=False, Domain=None, refresh Path=/api/v1/auth, csrf Path=/
+    monkeypatch.setattr(settings, "ENVIRONMENT", "local")
     with TestClient(app) as client:
         resp = client.post(f"/api/v1/auth/issue?user_id={user_id}")
         assert resp.status_code == 200
@@ -113,12 +114,12 @@ def test_cookie_attributes_local_vs_production(monkeypatch: pytest.MonkeyPatch) 
         assert "Secure" not in csrf_header
         assert "Domain=" not in csrf_header
 
-    # Production config: Secure=True, csrf_token scoped to .telstar.live, refresh_token host-only
+    # Production config: Secure=True, csrf_token scoped to .example.com, refresh_token host-only
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
-    monkeypatch.setattr(settings, "CSRF_COOKIE_DOMAIN", ".telstar.live")
-    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://telstar.live"])
+    monkeypatch.setattr(settings, "CSRF_COOKIE_DOMAIN", ".example.com")
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://example.com"])
 
-    with TestClient(app, base_url="https://api.telstar.live") as client:
+    with TestClient(app, base_url="https://api.example.com") as client:
         resp = client.post(f"/api/v1/auth/issue?user_id={user_id}")
         set_cookies = resp.headers.get_list("set-cookie")
         refresh_header = next(c for c in set_cookies if c.startswith("refresh_token="))
@@ -132,13 +133,13 @@ def test_cookie_attributes_local_vs_production(monkeypatch: pytest.MonkeyPatch) 
         assert "Secure" in csrf_header
         assert "HttpOnly" not in csrf_header
         assert "Path=/" in csrf_header
-        assert "Domain=.telstar.live" in csrf_header
+        assert "Domain=.example.com" in csrf_header
 
         csrf_val = resp.json()["csrf_token"]
         logout_resp = client.post(
             "/api/v1/auth/logout",
             headers={
-                "Origin": "https://telstar.live",
+                "Origin": "https://example.com",
                 "X-CSRF-Token": csrf_val,
             },
         )
@@ -149,14 +150,14 @@ def test_cookie_attributes_local_vs_production(monkeypatch: pytest.MonkeyPatch) 
         assert "Path=/api/v1/auth" in clear_refresh
         assert "Max-Age=0" in clear_refresh
         assert "Path=/" in clear_csrf
-        assert "Domain=.telstar.live" in clear_csrf
+        assert "Domain=.example.com" in clear_csrf
         assert "Max-Age=0" in clear_csrf
 
 
 def test_refresh_succeeds_with_allowed_origin_referer_and_jti_csrf(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://telstar.live"])
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://example.com"])
     user_id = str(uuid.uuid4())
     refresh_token, refresh_jti = create_refresh_token(user_id, token_version=0)
     csrf_token = generate_csrf_token(refresh_jti)
@@ -170,11 +171,11 @@ def test_refresh_succeeds_with_allowed_origin_referer_and_jti_csrf(
         client.cookies.set("refresh_token", refresh_token)
         client.cookies.set("csrf_token", csrf_token)
 
-        # Allowed Origin (telstar.live)
+        # Allowed Origin (example.com)
         resp = client.post(
             "/api/v1/auth/refresh",
             headers={
-                "Origin": "https://telstar.live",
+                "Origin": "https://example.com",
                 "X-CSRF-Token": csrf_token,
             },
         )
@@ -185,7 +186,7 @@ def test_refresh_succeeds_with_allowed_origin_referer_and_jti_csrf(
         resp = client.post(
             "/api/v1/auth/refresh",
             headers={
-                "Referer": "https://telstar.live/settings",
+                "Referer": "https://example.com/settings",
                 "X-CSRF-Token": csrf_token,
             },
         )
@@ -205,7 +206,7 @@ def test_refresh_succeeds_with_allowed_origin_referer_and_jti_csrf(
 def test_refresh_rejects_bad_or_missing_origin_and_referer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://telstar.live"])
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://example.com"])
     user_id = str(uuid.uuid4())
     refresh_token, refresh_jti = create_refresh_token(user_id, token_version=0)
     csrf_token = generate_csrf_token(refresh_jti)
@@ -247,7 +248,7 @@ def test_refresh_rejects_bad_or_missing_origin_and_referer(
         resp = client.post(
             "/api/v1/auth/refresh",
             headers={
-                "Origin": "https://telstar.live/evil",
+                "Origin": "https://example.com/evil",
                 "X-CSRF-Token": csrf_token,
             },
         )
@@ -267,7 +268,7 @@ def test_refresh_rejects_bad_or_missing_origin_and_referer(
 def test_refresh_rejects_missing_mismatched_and_planted_csrf_tokens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://telstar.live"])
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://example.com"])
     user_id = str(uuid.uuid4())
     refresh_token, refresh_jti = create_refresh_token(user_id, token_version=0)
     real_csrf = generate_csrf_token(refresh_jti)
@@ -280,7 +281,7 @@ def test_refresh_rejects_missing_mismatched_and_planted_csrf_tokens(
         # Missing CSRF cookie & header
         resp = client.post(
             "/api/v1/auth/refresh",
-            headers={"Origin": "https://telstar.live"},
+            headers={"Origin": "https://example.com"},
         )
         assert resp.status_code == 403
 
@@ -288,7 +289,7 @@ def test_refresh_rejects_missing_mismatched_and_planted_csrf_tokens(
         client.cookies.set("csrf_token", real_csrf)
         resp = client.post(
             "/api/v1/auth/refresh",
-            headers={"Origin": "https://telstar.live"},
+            headers={"Origin": "https://example.com"},
         )
         assert resp.status_code == 403
 
@@ -296,7 +297,7 @@ def test_refresh_rejects_missing_mismatched_and_planted_csrf_tokens(
         resp = client.post(
             "/api/v1/auth/refresh",
             headers={
-                "Origin": "https://telstar.live",
+                "Origin": "https://example.com",
                 "X-CSRF-Token": "wrong-token",
             },
         )
@@ -308,7 +309,7 @@ def test_refresh_rejects_missing_mismatched_and_planted_csrf_tokens(
         resp = client.post(
             "/api/v1/auth/refresh",
             headers={
-                "Origin": "https://telstar.live",
+                "Origin": "https://example.com",
                 "X-CSRF-Token": planted,
             },
         )
@@ -319,7 +320,7 @@ def test_refresh_rejects_missing_mismatched_and_planted_csrf_tokens(
 def test_refresh_checks_token_version_and_revocation_throttle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://telstar.live"])
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://example.com"])
     monkeypatch.setattr(settings, "TOKEN_REVOCATION_WAIT_TIMEOUT_SECONDS", 0.02)
 
     user_id = str(uuid.uuid4())
@@ -334,7 +335,7 @@ def test_refresh_checks_token_version_and_revocation_throttle(
         resp = client.post(
             "/api/v1/auth/refresh",
             headers={
-                "Origin": "https://telstar.live",
+                "Origin": "https://example.com",
                 "X-CSRF-Token": csrf_token,
             },
         )
@@ -345,7 +346,7 @@ def test_refresh_checks_token_version_and_revocation_throttle(
         resp = client.post(
             "/api/v1/auth/refresh",
             headers={
-                "Origin": "https://telstar.live",
+                "Origin": "https://example.com",
                 "X-CSRF-Token": csrf_token,
             },
         )
@@ -356,7 +357,7 @@ def test_refresh_checks_token_version_and_revocation_throttle(
         resp = client.post(
             "/api/v1/auth/refresh",
             headers={
-                "Origin": "https://telstar.live",
+                "Origin": "https://example.com",
                 "X-CSRF-Token": csrf_token,
             },
         )

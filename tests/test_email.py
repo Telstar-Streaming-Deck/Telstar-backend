@@ -12,10 +12,22 @@ def test_resend_smtp_defaults_and_missing_api_key(monkeypatch: pytest.MonkeyPatc
     assert settings.SMTP_HOST == "smtp.resend.com"
     assert settings.SMTP_PORT == 587
     assert settings.SMTP_USERNAME == "resend"
-    assert settings.SMTP_FROM_EMAIL == "noreply@mail.telstar.live"
+    assert type(settings).model_fields["SMTP_FROM_EMAIL"].default == ""
     assert settings.SMTP_USE_TLS is True
     assert settings.SMTP_USE_SSL is False
 
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "")
+    service = EmailService()
+    with pytest.raises(EmailDeliveryError, match="SMTP_FROM_EMAIL"):
+        asyncio.run(
+            service.send_otp_email(
+                to_email="user@example.com",
+                otp="123456",
+                purpose="verify_email",
+            )
+        )
+
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "noreply@example.com")
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "")
     service = EmailService()
 
@@ -33,6 +45,7 @@ def test_send_otp_email_sets_resend_headers_and_retries_transient_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "re_test_key")
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "noreply@example.com")
     monkeypatch.setattr("telstar_backend.core.email._RETRY_DELAYS_SECONDS", (0.0, 0.0))
 
     captured: list[EmailMessage] = []
@@ -60,7 +73,7 @@ def test_send_otp_email_sets_resend_headers_and_retries_transient_errors(
     assert attempts == 2
     assert len(captured) == 2
     msg = captured[1]
-    assert msg["From"] == "Telstar <noreply@mail.telstar.live>"
+    assert msg["From"] == "Telstar <noreply@example.com>"
     assert msg["To"] == "user@example.com"
     assert msg["Resend-Idempotency-Key"] == "otp-password_reset-fixed-key"
     assert msg["X-Entity-Ref-ID"] is not None

@@ -27,6 +27,8 @@ def _is_transient_smtp_error(exc: Exception) -> bool:
 def _send_smtp_sync(message: EmailMessage) -> None:
     if not settings.SMTP_HOST:
         raise EmailDeliveryError("SMTP_HOST is not configured.")
+    if not settings.SMTP_FROM_EMAIL:
+        raise EmailDeliveryError("SMTP_FROM_EMAIL is not configured.")
     if settings.SMTP_USERNAME and not settings.SMTP_PASSWORD:
         raise EmailDeliveryError("SMTP_PASSWORD is not configured.")
 

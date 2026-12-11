@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_USERNAME: str = "resend"
     SMTP_PASSWORD: str = ""
-    SMTP_FROM_EMAIL: str = "noreply@mail.telstar.live"
+    SMTP_FROM_EMAIL: str = ""
     SMTP_FROM_NAME: str = "Telstar"
     SMTP_USE_TLS: bool = True
     SMTP_USE_SSL: bool = False

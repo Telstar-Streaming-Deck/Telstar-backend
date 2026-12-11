@@ -95,7 +95,7 @@ def set_auth_cookies(
         httponly=True,
         samesite=settings.COOKIE_SAMESITE,
     )
-    # Scope csrf_token to `/` (and optional parent domain like `.telstar.live`) so the SPA can read it.
+    # Scope csrf_token to `/` (and optional parent domain like `.example.com`) so the SPA can read it.
     response.set_cookie(
         key=settings.CSRF_COOKIE_NAME,
         value=csrf_token,

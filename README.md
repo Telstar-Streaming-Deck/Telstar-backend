@@ -18,12 +18,12 @@ Create a `.env` file from `.env.example`:
 
 ### Production Auth & Cookie Settings
 
-For production (`telstar.live` frontend + `api.telstar.live` backend):
+For production (`app.example.com` frontend + `api.example.com` backend):
 
 - Set `ENVIRONMENT=production` (enables `Secure` on auth cookies automatically unless `COOKIE_SECURE` is overridden).
-- Set `CORS_ORIGINS=["https://telstar.live"]`.
-- Set `CSRF_COOKIE_DOMAIN=.telstar.live` so the frontend at `telstar.live` can read the non-`HttpOnly` `csrf_token` cookie while `refresh_token` remains host-only to `api.telstar.live`.
-- Ensure the sending domain matching `SMTP_FROM_EMAIL` (e.g., `mail.telstar.live`) is verified in Resend and `SMTP_PASSWORD` uses a **Sending access** Resend API key.
+- Set `CORS_ORIGINS=["https://app.example.com"]`.
+- Set `CSRF_COOKIE_DOMAIN=.example.com` so the frontend at `app.example.com` can read the non-`HttpOnly` `csrf_token` cookie while `refresh_token` remains host-only to `api.example.com`.
+- Ensure the sending domain matching `SMTP_FROM_EMAIL` (e.g., `example.com` or `mail.example.com`) is verified in Resend and `SMTP_PASSWORD` uses a **Sending access** Resend API key.
 
 ---
 

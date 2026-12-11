@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, BackgroundTasks, Response, status
 
 from telstar_backend.auth import service
 from telstar_backend.auth.schemas import (
@@ -32,27 +32,23 @@ router = APIRouter(prefix=settings.AUTH_PREFIX, tags=["auth"])
 )
 async def register(
     payload: RegisterRequest,
+    background_tasks: BackgroundTasks,
     db: DbSession,
     redis: RedisClient,
     email_sender: EmailSender,
 ) -> SuccessResponse[UserPublicData]:
-    """Register a new unverified user and send an email verification OTP."""
-    user, otp_sent = await service.register_user(
+    """Register a new unverified user and queue an email verification OTP."""
+    user = await service.register_user(
         email=str(payload.email),
         username=payload.username,
         password=payload.password,
         db=db,
         redis=redis,
         email_service=email_sender,
-    )
-    message = (
-        "Registration successful. Please verify your email using the OTP sent to you."
-        if otp_sent
-        else "Registration successful, but the verification OTP email could not be sent. "
-        "Please request a new OTP."
+        background_tasks=background_tasks,
     )
     return success_response(
-        message=message,
+        message="Registration successful. Please verify your email using the OTP sent to you.",
         data=UserPublicData(
             id=user.id,
             email=user.email,
@@ -129,6 +125,7 @@ async def logout(
 )
 async def send_otp(
     payload: OtpSendRequest,
+    background_tasks: BackgroundTasks,
     db: DbSession,
     redis: RedisClient,
     email_sender: EmailSender,
@@ -142,9 +139,10 @@ async def send_otp(
         db=db,
         redis=redis,
         email_service=email_sender,
+        background_tasks=background_tasks,
     )
     return success_response(
-        message="If an eligible account exists, an OTP has been sent."
+        message="An OTP has been sent."
     )
 
 
