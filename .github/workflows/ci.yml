@@ -110,10 +110,13 @@ jobs:
 
           ssh -i ~/.ssh/deploy_key "$VM_USER@$VM_HOST" "API_IMAGE='$API_IMAGE' bash -se" <<'EOF'
             cd ~/telstar
-            git pull --ff-only
+            git fetch origin production
+            git checkout production
+            git pull --ff-only origin production
             docker compose -f compose.prod.yaml pull
+            docker logout ghcr.io || true
             docker compose -f compose.prod.yaml up -d postgres redis
-            docker compose -f compose.prod.yaml run --rm api alembic upgrade head
+            docker compose -f compose.prod.yaml run --rm -T api alembic upgrade head < /dev/null
             docker compose -f compose.prod.yaml up -d
             docker image prune -f
             for i in $(seq 1 10); do
