@@ -75,6 +75,46 @@ def _otp_cooldown_key(purpose: OtpPurpose, user_id: uuid.UUID) -> str:
     return f"auth:otp:cooldown:{purpose}:{user_id}"
 
 
+def _anon_otp_cooldown_key(
+    purpose: OtpPurpose,
+    lookup_kind: str,
+    lookup_value: uuid.UUID | str,
+) -> str:
+    ident_hash = hashlib.sha256(f"{lookup_kind}:{lookup_value}".encode()).hexdigest()
+    return f"auth:otp:cooldown:anon:{purpose}:{ident_hash}"
+
+
+async def _enforce_anon_otp_cooldown(
+    *,
+    purpose: OtpPurpose,
+    lookup_kind: str,
+    lookup_value: uuid.UUID | str,
+    redis: Redis,
+) -> None:
+    """Enforce the same 60s cooldown on non-existent or ineligible identifiers."""
+    anon_key = _anon_otp_cooldown_key(purpose, lookup_kind, lookup_value)
+    acquired = await redis.set(
+        anon_key,
+        "1",
+        ex=settings.OTP_COOLDOWN_SECONDS,
+        nx=True,
+    )
+    if not acquired:
+        ttl = await redis.ttl(anon_key)
+        wait_seconds = (
+            max(1, int(ttl))
+            if ttl is not None and ttl > 0
+            else settings.OTP_COOLDOWN_SECONDS
+        )
+        raise AppError(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="OTP_COOLDOWN",
+            message="Please wait before requesting another OTP.",
+            details=f"Retry after {wait_seconds} second(s).",
+            headers={"Retry-After": str(wait_seconds)},
+        )
+
+
 def _reset_token_key(raw_token: str) -> str:
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     return f"auth:pwd_reset:{token_hash}"
@@ -278,13 +318,19 @@ async def request_otp(
     email_service: EmailService,
     background_tasks: BackgroundTasks,
 ) -> None:
-    """Send an OTP if an eligible user exists; suppress existence leaks on unknown targets."""
+    """Send an OTP if an eligible user exists; apply identical cooldowns to hide existence."""
     user = await find_user_by_lookup(db, lookup_kind, lookup_value)
-    if user is None:
-        return
-    if purpose == "verify_email" and user.is_verified:
-        return
-    if purpose == "password_reset" and (not user.is_active or not user.is_verified):
+    if (
+        user is None
+        or (purpose == "verify_email" and user.is_verified)
+        or (purpose == "password_reset" and (not user.is_active or not user.is_verified))
+    ):
+        await _enforce_anon_otp_cooldown(
+            purpose=purpose,
+            lookup_kind=lookup_kind,
+            lookup_value=lookup_value,
+            redis=redis,
+        )
         return
 
     await send_otp_for_user(
@@ -293,6 +339,14 @@ async def request_otp(
         redis=redis,
         email_service=email_service,
         background_tasks=background_tasks,
+    )
+
+
+def _invalid_otp_error() -> AppError:
+    return AppError(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        code="INVALID_OTP",
+        message="Invalid or expired OTP.",
     )
 
 
@@ -309,24 +363,12 @@ async def verify_otp(
     """Verify a 6-digit OTP atomically (5 max attempts) and perform the purpose action."""
     user = await find_user_by_lookup(db, lookup_kind, lookup_value)
     if user is None:
-        raise AppError(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="INVALID_OTP",
-            message="Invalid or expired OTP.",
-        )
+        raise _invalid_otp_error()
 
     if purpose == "verify_email" and user.is_verified:
-        raise AppError(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="ALREADY_VERIFIED",
-            message="Account is already verified.",
-        )
+        raise _invalid_otp_error()
     if purpose == "password_reset" and (not user.is_active or not user.is_verified):
-        raise AppError(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="INVALID_OTP",
-            message="Invalid or expired OTP.",
-        )
+        raise _invalid_otp_error()
 
     submitted_hash = _hash_otp(purpose, user.id, otp)
     result_code, remaining = await redis.eval(
@@ -337,11 +379,7 @@ async def verify_otp(
     )
 
     if int(result_code) == -1:
-        raise AppError(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            code="OTP_EXPIRED_OR_MISSING",
-            message="Invalid or expired OTP.",
-        )
+        raise _invalid_otp_error()
     if int(result_code) == -2:
         raise AppError(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
