@@ -352,6 +352,15 @@ def test_register_verify_email_and_login_flow(auth_client: Any) -> None:
     assert any(c.startswith("csrf_token=") and "HttpOnly" not in c for c in verify_cookies)
     assert db.users[uuid.UUID(user_id)].is_verified is True
 
+    # Verifying an already-verified account returns generic INVALID_OTP (anti-enumeration)
+    reverify_resp = client.post(
+        "/api/v1/auth/otp/verify",
+        json={"identifier": user_id, "purpose": "verify_email", "otp": "000000"},
+    )
+    assert reverify_resp.status_code == 400
+    assert reverify_resp.json()["error"]["code"] == "INVALID_OTP"
+    assert reverify_resp.json()["message"] == "Invalid or expired OTP."
+
     # Login via email
     login_resp = client.post(
         "/api/v1/auth/login",
@@ -426,12 +435,18 @@ def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
     )
     assert after_max.status_code == 400
 
-    # Unknown user returns generic 200 to prevent enumeration
+    # Unknown user returns generic 200 on first request and 429 cooldown on immediate repeat
     anon_resp = client.post(
         "/api/v1/auth/otp/send",
         json={"identifier": "nobody@example.com", "purpose": "password_reset"},
     )
     assert anon_resp.status_code == 200
+    anon_repeat = client.post(
+        "/api/v1/auth/otp/send",
+        json={"identifier": "nobody@example.com", "purpose": "password_reset"},
+    )
+    assert anon_repeat.status_code == 429
+    assert anon_repeat.json()["error"]["code"] == "OTP_COOLDOWN"
 
 
 def test_refresh_logout_password_reset_and_change_flow(auth_client: Any) -> None:
