@@ -569,6 +569,14 @@ def test_username_change_60_day_cooldown_independent_of_password_change(
     access = pw_change.json()["data"]["access"]
     assert db.users[user_id].username_changed_at is None
 
+    set_name = client.post(
+        "/api/v1/auth/username",
+        headers={"Authorization": f"Bearer {access}"},
+        json={"username": "dave_initial"},
+    )
+    assert set_name.status_code == 200
+    assert db.users[user_id].username_changed_at is None
+
     # First username change succeeds
     rename1 = client.patch(
         "/api/v1/auth/username",
@@ -597,6 +605,148 @@ def test_username_change_60_day_cooldown_independent_of_password_change(
     )
     assert rename3.status_code == 200
     assert rename3.json()["data"]["username"] == "dave_after_60d"
+
+
+def _register_verify_login(client: TestClient, mailer: Any, email: str) -> str:
+    client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "StrongPassword123!"},
+    )
+    client.post(
+        "/api/v1/auth/otp/verify",
+        json={"identifier": email, "purpose": "verify_email", "otp": mailer.sent[-1]["otp"]},
+    )
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"identifier": email, "password": "StrongPassword123!"},
+    )
+    assert login.status_code == 200
+    return login.json()["data"]["access"]
+
+
+def test_set_username_after_registration_and_check_availability(auth_client: Any) -> None:
+    client, db, _redis, mailer = auth_client
+    access = _register_verify_login(client, mailer, "frank@example.com")
+    headers = {"Authorization": f"Bearer {access}"}
+
+    anon = client.get("/api/v1/auth/username/available", params={"username": "frank_01"})
+    assert anon.status_code == 401
+
+    free = client.get(
+        "/api/v1/auth/username/available",
+        params={"username": "frank_01"},
+        headers=headers,
+    )
+    assert free.status_code == 200
+    assert free.json()["data"] == {"username": "frank_01", "available": True}
+
+    bad_format = client.get(
+        "/api/v1/auth/username/available",
+        params={"username": "bad name!"},
+        headers=headers,
+    )
+    assert bad_format.status_code == 422
+
+    early_change = client.patch(
+        "/api/v1/auth/username",
+        headers=headers,
+        json={"username": "frank_01"},
+    )
+    assert early_change.status_code == 400
+    assert early_change.json()["error"]["code"] == "USERNAME_NOT_SET"
+
+    set_name = client.post("/api/v1/auth/username", headers=headers, json={"username": "frank_01"})
+    assert set_name.status_code == 200
+    assert set_name.json()["data"] == {"username": "frank_01"}
+    frank = next(u for u in db.users.values() if u.email == "frank@example.com")
+    assert frank.username == "frank_01"
+    assert frank.username_changed_at is None
+
+
+    again = client.post("/api/v1/auth/username", headers=headers, json={"username": "frank_02"})
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "USERNAME_ALREADY_SET"
+
+    taken = client.get(
+        "/api/v1/auth/username/available",
+        params={"username": "frank_01"},
+        headers=headers,
+    )
+    assert taken.json()["data"]["available"] is False
+
+    by_username = client.post(
+        "/api/v1/auth/login",
+        json={"identifier": "frank_01", "password": "StrongPassword123!"},
+    )
+    assert by_username.status_code == 200
+
+    other_access = _register_verify_login(client, mailer, "grace@example.com")
+    duplicate = client.post(
+        "/api/v1/auth/username",
+        headers={"Authorization": f"Bearer {other_access}"},
+        json={"username": "frank_01"},
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "USERNAME_TAKEN"
+
+    invalid = client.post(
+        "/api/v1/auth/username",
+        headers={"Authorization": f"Bearer {other_access}"},
+        json={"username": "x"},
+    )
+    assert invalid.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("password", "expected"),
+    [
+        ("Short1!", "at least 8 characters"),
+        ("lowercase123!", "one capital letter"),
+        ("NoNumbers!!", "one number"),
+        ("NoSymbols123", "one symbol"),
+        ("lowercase", "one capital letter, one number, one symbol"),
+        ("Has Space123!", "must not contain spaces"),
+        ("Tab\tInside123!", "must not contain spaces"),
+    ],
+)
+def test_register_rejects_weak_passwords(auth_client: Any, password: str, expected: str) -> None:
+    client, db, _redis, mailer = auth_client
+
+    resp = client.post(
+        "/api/v1/auth/register",
+        json={"email": "weak@example.com", "password": password},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert expected in resp.json()["error"]["details"]
+    assert db.users == {}
+    assert mailer.sent == []
+
+
+def test_password_change_and_reset_enforce_strength(auth_client: Any) -> None:
+    client, _db, _redis, mailer = auth_client
+    access = _register_verify_login(client, mailer, "henry@example.com")
+
+    weak_change = client.post(
+        "/api/v1/auth/password/change",
+        headers={"Authorization": f"Bearer {access}"},
+        json={"old_password": "StrongPassword123!", "new_password": "weakpassword"},
+    )
+    assert weak_change.status_code == 422
+    assert "one capital letter" in weak_change.json()["error"]["details"]
+
+    weak_reset = client.post(
+        "/api/v1/auth/password/reset",
+        json={"reset_token": "x" * 32, "new_password": "No Spaces123!"},
+    )
+    assert weak_reset.status_code == 422
+    assert "must not contain spaces" in weak_reset.json()["error"]["details"]
+
+    old_password_login = client.post(
+        "/api/v1/auth/login",
+        json={"identifier": "henry@example.com", "password": "StrongPassword123!"},
+    )
+    assert old_password_login.status_code == 200
 
 
 def test_validation_error_envelope_and_unverified_cleanup_job() -> None:

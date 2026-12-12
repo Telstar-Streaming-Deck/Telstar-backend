@@ -481,6 +481,51 @@ async def logout_user(
         clear_auth_cookies(response)
 
 
+def _username_taken_error() -> AppError:
+    return AppError(
+        status_code=status.HTTP_409_CONFLICT,
+        code="USERNAME_TAKEN",
+        message="Username is already taken.",
+    )
+
+
+async def is_username_available(*, username: str, db: AsyncSession) -> bool:
+    """Return True if no account uses `username`."""
+    existing = (
+        await db.execute(select(User.id).where(User.username == username.strip()))
+    ).scalar_one_or_none()
+    return existing is None
+
+
+async def set_username(
+    *,
+    user: User,
+    username: str,
+    db: AsyncSession,
+) -> User:
+    """Set the username for an account that does not have one yet."""
+    if user.username is not None:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="USERNAME_ALREADY_SET",
+            message="Username is already set.",
+            details="Use the change username endpoint to update it.",
+        )
+
+    cleaned = username.strip()
+    if not await is_username_available(username=cleaned, db=db):
+        raise _username_taken_error()
+
+    user.username = cleaned
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise _username_taken_error() from exc
+    await db.refresh(user)
+    return user
+
+
 async def change_username(
     *,
     user: User,
@@ -488,6 +533,14 @@ async def change_username(
     db: AsyncSession,
 ) -> User:
     """Update username subject to a dedicated 60-day cooldown via `username_changed_at`."""
+    if user.username is None:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="USERNAME_NOT_SET",
+            message="Username is not set yet.",
+            details="Set a username first.",
+        )
+
     cleaned = new_username.strip()
     if cleaned == user.username:
         raise AppError(
@@ -509,15 +562,8 @@ async def change_username(
                 details=f"You can change your username again after {next_allowed.isoformat()}.",
             )
 
-    conflict = (
-        await db.execute(select(User.id).where(User.username == cleaned))
-    ).scalar_one_or_none()
-    if conflict is not None:
-        raise AppError(
-            status_code=status.HTTP_409_CONFLICT,
-            code="USERNAME_TAKEN",
-            message="Username is already taken.",
-        )
+    if not await is_username_available(username=cleaned, db=db):
+        raise _username_taken_error()
 
     user.username = cleaned
     user.username_changed_at = now
@@ -525,11 +571,7 @@ async def change_username(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
-        raise AppError(
-            status_code=status.HTTP_409_CONFLICT,
-            code="USERNAME_TAKEN",
-            message="Username is already taken.",
-        ) from exc
+        raise _username_taken_error() from exc
     await db.refresh(user)
     return user
 
