@@ -298,7 +298,6 @@ def test_register_verify_email_and_login_flow(auth_client: Any) -> None:
         "/api/v1/auth/register",
         json={
             "email": "Alice@Example.com",
-            "username": "alice_01",
             "password": "StrongPassword123!",
         },
     )
@@ -306,7 +305,7 @@ def test_register_verify_email_and_login_flow(auth_client: Any) -> None:
     reg_body = reg_resp.json()
     assert reg_body["success"] is True
     assert reg_body["data"]["email"] == "alice@example.com"
-    assert reg_body["data"]["username"] == "alice_01"
+    assert reg_body["data"]["username"] is None
     assert reg_body["data"]["is_verified"] is False
     user_id = reg_body["data"]["id"]
     assert len(mailer.sent) == 1
@@ -315,12 +314,11 @@ def test_register_verify_email_and_login_flow(auth_client: Any) -> None:
     assert redis.ttls[f"auth:otp:data:verify_email:{user_id}"] == 300
     assert redis.ttls[f"auth:otp:cooldown:verify_email:{user_id}"] == 60
 
-    # Duplicate email/username returns 409 in standard ErrorResponse envelope
+    # Duplicate email returns 409 in standard ErrorResponse envelope
     dup_resp = client.post(
         "/api/v1/auth/register",
         json={
             "email": "alice@example.com",
-            "username": "other_user",
             "password": "StrongPassword123!",
         },
     )
@@ -333,7 +331,7 @@ def test_register_verify_email_and_login_flow(auth_client: Any) -> None:
     # Unverified user cannot log in
     unverified_login = client.post(
         "/api/v1/auth/login",
-        json={"identifier": "alice_01", "password": "StrongPassword123!"},
+        json={"identifier": "alice@example.com", "password": "StrongPassword123!"},
     )
     assert unverified_login.status_code == 403
     assert unverified_login.json()["error"]["code"] == "EMAIL_NOT_VERIFIED"
@@ -360,13 +358,6 @@ def test_register_verify_email_and_login_flow(auth_client: Any) -> None:
     assert any(c.startswith("refresh_token=") and "HttpOnly" in c for c in set_cookies)
     assert any(c.startswith("csrf_token=") and "HttpOnly" not in c for c in set_cookies)
 
-    # Login via username also succeeds
-    login_user_resp = client.post(
-        "/api/v1/auth/login",
-        json={"identifier": "alice_01", "password": "StrongPassword123!"},
-    )
-    assert login_user_resp.status_code == 200
-
 
 def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
     client, _db, redis, mailer = auth_client
@@ -375,7 +366,6 @@ def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
         "/api/v1/auth/register",
         json={
             "email": "bob@example.com",
-            "username": "bob_01",
             "password": "StrongPassword123!",
         },
     )
@@ -385,7 +375,7 @@ def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
     # Immediate re-request hits 60s cooldown
     cooldown_resp = client.post(
         "/api/v1/auth/otp/send",
-        json={"identifier": "bob_01", "purpose": "verify_email"},
+        json={"identifier": "bob@example.com", "purpose": "verify_email"},
     )
     assert cooldown_resp.status_code == 429
     assert cooldown_resp.json()["error"]["code"] == "OTP_COOLDOWN"
@@ -414,7 +404,7 @@ def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
     for attempt in range(start_attempt, 5):
         resp = client.post(
             "/api/v1/auth/otp/verify",
-            json={"identifier": "bob_01", "purpose": "verify_email", "otp": wrong_otp},
+            json={"identifier": "bob@example.com", "purpose": "verify_email", "otp": wrong_otp},
         )
         if attempt < 4:
             assert resp.status_code == 400
@@ -425,7 +415,7 @@ def test_otp_cooldown_replace_and_max_attempts(auth_client: Any) -> None:
     # Even the real OTP fails once key is deleted after 5 tries
     after_max = client.post(
         "/api/v1/auth/otp/verify",
-        json={"identifier": "bob_01", "purpose": "verify_email", "otp": second_otp},
+        json={"identifier": "bob@example.com", "purpose": "verify_email", "otp": second_otp},
     )
     assert after_max.status_code == 400
 
@@ -444,7 +434,6 @@ def test_refresh_logout_password_reset_and_change_flow(auth_client: Any) -> None
         "/api/v1/auth/register",
         json={
             "email": "carol@example.com",
-            "username": "carol_01",
             "password": "OldPassword123!",
         },
     )
@@ -460,7 +449,7 @@ def test_refresh_logout_password_reset_and_change_flow(auth_client: Any) -> None
 
     login = client.post(
         "/api/v1/auth/login",
-        json={"identifier": "carol_01", "password": "OldPassword123!"},
+        json={"identifier": "carol@example.com", "password": "OldPassword123!"},
     )
     csrf1 = login.json()["data"]["csrf_token"]
     access1 = login.json()["data"]["access"]
@@ -510,14 +499,14 @@ def test_refresh_logout_password_reset_and_change_flow(auth_client: Any) -> None
     # Password reset flow via OTP
     send_reset = client.post(
         "/api/v1/auth/otp/send",
-        json={"identifier": "carol_01", "purpose": "password_reset"},
+        json={"identifier": "carol@example.com", "purpose": "password_reset"},
     )
     assert send_reset.status_code == 200
     reset_otp = mailer.sent[-1]["otp"]
 
     verify_reset = client.post(
         "/api/v1/auth/otp/verify",
-        json={"identifier": "carol_01", "purpose": "password_reset", "otp": reset_otp},
+        json={"identifier": "carol@example.com", "purpose": "password_reset", "otp": reset_otp},
     )
     assert verify_reset.status_code == 200
     reset_token = verify_reset.json()["data"]["reset_token"]
@@ -551,7 +540,6 @@ def test_username_change_60_day_cooldown_independent_of_password_change(
         "/api/v1/auth/register",
         json={
             "email": "dave@example.com",
-            "username": "dave_initial",
             "password": "Password123!",
         },
     )
@@ -567,7 +555,7 @@ def test_username_change_60_day_cooldown_independent_of_password_change(
 
     login = client.post(
         "/api/v1/auth/login",
-        json={"identifier": "dave_initial", "password": "Password123!"},
+        json={"identifier": "dave@example.com", "password": "Password123!"},
     )
     access = login.json()["data"]["access"]
 
@@ -617,7 +605,7 @@ def test_validation_error_envelope_and_unverified_cleanup_job() -> None:
     # Validation errors follow standard ErrorResponse envelope
     bad_req = client.post(
         "/api/v1/auth/register",
-        json={"email": "not-an-email", "username": "x", "password": "123"},
+        json={"email": "not-an-email", "password": "123"},
     )
     assert bad_req.status_code == 422
     body = bad_req.json()
@@ -673,7 +661,6 @@ def test_otp_and_cooldown_remain_in_redis_even_if_email_fails(auth_client: Any) 
         "/api/v1/auth/register",
         json={
             "email": "eve@example.com",
-            "username": "eve_01",
             "password": "StrongPassword123!",
         },
     )

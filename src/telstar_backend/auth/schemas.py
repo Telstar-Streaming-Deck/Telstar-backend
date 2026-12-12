@@ -12,7 +12,6 @@ class RegisterRequest(BaseModel):
     """Request payload for user registration."""
 
     email: EmailStr
-    username: str = Field(min_length=3, max_length=30, pattern=USERNAME_PATTERN)
     password: str = Field(min_length=8, max_length=128)
 
 
@@ -78,7 +77,7 @@ class UserPublicData(BaseModel):
 
     id: uuid.UUID
     email: str
-    username: str
+    username: str | None = None
     is_verified: bool
 
 
