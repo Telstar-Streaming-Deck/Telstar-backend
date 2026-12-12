@@ -121,6 +121,8 @@ class OtpVerifyData(BaseModel):
 
     verified: bool
     reset_token: str | None = None
+    access: str | None = None
+    csrf_token: str | None = None
 
 
 class UsernameChangeData(BaseModel):
