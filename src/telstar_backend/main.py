@@ -14,6 +14,8 @@ from telstar_backend.core.config import settings
 from telstar_backend.core.database import AsyncSessionLocal, DbSession, engine
 from telstar_backend.core.redis import RedisClient, redis_client
 from telstar_backend.core.responses import register_exception_handlers
+from telstar_backend.oauth.router import router as oauth_router
+from telstar_backend.oauth.twitch import twitch_oauth_client
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         cleanup_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await cleanup_task
+        await twitch_oauth_client.aclose()
         await redis_client.aclose()
         await engine.dispose()
 
@@ -68,6 +71,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(oauth_router)
 
 
 @app.get("/health", tags=["health"])
