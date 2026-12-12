@@ -56,6 +56,18 @@ class Settings(BaseSettings):
     UNVERIFIED_CLEANUP_INTERVAL_SECONDS: int = 300
     USERNAME_CHANGE_COOLDOWN_DAYS: int = 60
 
+    # Social Login (OAuth)
+    FRONTEND_OAUTH_CALLBACK_URL: str = "http://localhost:5173/auth/callback"
+    OAUTH_STATE_TTL_SECONDS: int = 600
+    OAUTH_STATE_COOKIE_NAME: str = "oauth_state"
+    OAUTH_LOGIN_CODE_TTL_SECONDS: int = 60
+
+    # Twitch
+    TWITCH_CLIENT_ID: str = ""
+    TWITCH_CLIENT_SECRET: str = ""
+    TWITCH_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/twitch/callback"
+    TWITCH_HTTP_TIMEOUT_SECONDS: float = 10.0
+
     # SMTP (Resend)
     SMTP_HOST: str = "smtp.resend.com"
     SMTP_PORT: int = 587
@@ -73,6 +85,10 @@ class Settings(BaseSettings):
         if self.COOKIE_SECURE is not None:
             return self.COOKIE_SECURE
         return self.ENVIRONMENT != "local"
+
+    @property
+    def is_twitch_configured(self) -> bool:
+        return bool(self.TWITCH_CLIENT_ID and self.TWITCH_CLIENT_SECRET)
 
 
 @lru_cache
