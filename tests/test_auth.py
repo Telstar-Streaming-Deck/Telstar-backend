@@ -342,7 +342,14 @@ def test_register_verify_email_and_login_flow(auth_client: Any) -> None:
         json={"identifier": user_id, "purpose": "verify_email", "otp": initial_otp},
     )
     assert verify_resp.status_code == 200
-    assert verify_resp.json()["data"] == {"verified": True, "reset_token": None}
+    verify_data = verify_resp.json()["data"]
+    assert verify_data["verified"] is True
+    assert verify_data["reset_token"] is None
+    assert verify_data["access"]
+    assert verify_data["csrf_token"]
+    verify_cookies = verify_resp.headers.get_list("set-cookie")
+    assert any(c.startswith("refresh_token=") and "HttpOnly" in c for c in verify_cookies)
+    assert any(c.startswith("csrf_token=") and "HttpOnly" not in c for c in verify_cookies)
     assert db.users[uuid.UUID(user_id)].is_verified is True
 
     # Login via email

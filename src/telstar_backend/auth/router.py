@@ -157,6 +157,7 @@ async def send_otp(
 )
 async def verify_otp(
     payload: OtpVerifyRequest,
+    response: Response,
     db: DbSession,
     redis: RedisClient,
 ) -> SuccessResponse[OtpVerifyData]:
@@ -169,6 +170,7 @@ async def verify_otp(
         otp=payload.otp,
         db=db,
         redis=redis,
+        response=response,
     )
     message = (
         "Email verified successfully."

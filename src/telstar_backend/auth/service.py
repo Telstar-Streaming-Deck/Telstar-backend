@@ -304,6 +304,7 @@ async def verify_otp(
     otp: str,
     db: AsyncSession,
     redis: Redis,
+    response: Response,
 ) -> OtpVerifyData:
     """Verify a 6-digit OTP atomically (5 max attempts) and perform the purpose action."""
     user = await find_user_by_lookup(db, lookup_kind, lookup_value)
@@ -359,7 +360,23 @@ async def verify_otp(
     if purpose == "verify_email":
         user.is_verified = True
         await db.commit()
-        return OtpVerifyData(verified=True, reset_token=None)
+        if not user.is_active:
+            raise AppError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="ACCOUNT_DISABLED",
+                message="User account is disabled.",
+            )
+        tokens = issue_session_tokens(
+            user_id=user.id,
+            token_version=user.token_version,
+            response=response,
+        )
+        return OtpVerifyData(
+            verified=True,
+            reset_token=None,
+            access=tokens.access,
+            csrf_token=tokens.csrf_token,
+        )
 
     raw_reset_token = secrets.token_urlsafe(32)
     await redis.set(
