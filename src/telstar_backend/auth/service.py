@@ -188,7 +188,6 @@ async def send_otp_for_user(
 async def register_user(
     *,
     email: str,
-    username: str,
     password: str,
     db: AsyncSession,
     redis: Redis,
@@ -197,33 +196,20 @@ async def register_user(
 ) -> User:
     """Create an unverified user account and queue the initial verification OTP email."""
     normalized_email = email.strip().lower()
-    cleaned_username = username.strip()
 
     existing = (
-        await db.execute(
-            select(User.email, User.username).where(
-                (User.email == normalized_email) | (User.username == cleaned_username)
-            )
+        await db.execute(select(User.id).where(User.email == normalized_email))
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="EMAIL_ALREADY_EXISTS",
+            message="Email is already registered.",
         )
-    ).all()
-    for row in existing:
-        if row.email == normalized_email:
-            raise AppError(
-                status_code=status.HTTP_409_CONFLICT,
-                code="EMAIL_ALREADY_EXISTS",
-                message="Email is already registered.",
-            )
-        if row.username == cleaned_username:
-            raise AppError(
-                status_code=status.HTTP_409_CONFLICT,
-                code="USERNAME_TAKEN",
-                message="Username is already taken.",
-            )
 
     hashed_pw = await asyncio.to_thread(hash_password, password)
     user = User(
         email=normalized_email,
-        username=cleaned_username,
         hashed_password=hashed_pw,
         is_active=True,
         is_verified=False,
@@ -235,8 +221,8 @@ async def register_user(
         await db.rollback()
         raise AppError(
             status_code=status.HTTP_409_CONFLICT,
-            code="ACCOUNT_CONFLICT",
-            message="Email or username is already registered.",
+            code="EMAIL_ALREADY_EXISTS",
+            message="Email is already registered.",
         ) from exc
     await db.refresh(user)
 

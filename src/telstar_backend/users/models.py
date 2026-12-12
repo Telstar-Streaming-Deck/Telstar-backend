@@ -50,11 +50,11 @@ class User(Base):
         index=True,
         nullable=False,
     )
-    username: Mapped[str] = mapped_column(
+    username: Mapped[str | None] = mapped_column(
         String(30),
         unique=True,
         index=True,
-        nullable=False,
+        nullable=True,
     )
     hashed_password: Mapped[str] = mapped_column(
         String(255),
@@ -96,8 +96,10 @@ class User(Base):
     )
 
     @validates("username")
-    def validate_username(self, _key: str, value: str) -> str:
+    def validate_username(self, _key: str, value: str | None) -> str | None:
         """Validate username against the allowed pattern."""
+        if value is None:
+            return None
         cleaned = value.strip()
         if not USERNAME_REGEX.fullmatch(cleaned):
             raise ValueError(

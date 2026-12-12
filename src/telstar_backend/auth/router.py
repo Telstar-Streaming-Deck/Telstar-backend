@@ -40,7 +40,6 @@ async def register(
     """Register a new unverified user and queue an email verification OTP."""
     user = await service.register_user(
         email=str(payload.email),
-        username=payload.username,
         password=payload.password,
         db=db,
         redis=redis,
