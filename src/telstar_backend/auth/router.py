@@ -1,4 +1,6 @@
-from fastapi import APIRouter, BackgroundTasks, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Query, Response, status
 
 from telstar_backend.auth import service
 from telstar_backend.auth.schemas import (
@@ -10,8 +12,11 @@ from telstar_backend.auth.schemas import (
     PasswordChangeRequest,
     PasswordResetRequest,
     RegisterRequest,
+    UsernameAvailabilityData,
     UsernameChangeData,
     UsernameChangeRequest,
+    UsernameSetData,
+    UsernameSetRequest,
     UserPublicData,
 )
 from telstar_backend.core.config import settings
@@ -21,6 +26,7 @@ from telstar_backend.core.email import EmailSender
 from telstar_backend.core.redis import RedisClient
 from telstar_backend.core.responses import SuccessResponse, success_response
 from telstar_backend.core.token_version import CurrentUser
+from telstar_backend.users.models import USERNAME_PATTERN
 
 router = APIRouter(prefix=settings.AUTH_PREFIX, tags=["auth"])
 
@@ -214,6 +220,45 @@ async def change_password(
     return success_response(message="Password changed successfully.", data=tokens)
 
 
+@router.get(
+    "/username/available",
+    response_model=SuccessResponse[UsernameAvailabilityData],
+)
+async def check_username_available(
+    username: Annotated[str, Query(min_length=3, max_length=30, pattern=USERNAME_PATTERN)],
+    current_user: CurrentUser,
+    db: DbSession,
+) -> SuccessResponse[UsernameAvailabilityData]:
+    """Check whether a username is free to use."""
+    available = await service.is_username_available(username=username, db=db)
+    return success_response(
+        message="Username is available." if available else "Username is already taken.",
+        data=UsernameAvailabilityData(username=username, available=available),
+    )
+
+
+@router.post(
+    "/username",
+    response_model=SuccessResponse[UsernameSetData],
+)
+async def set_username(
+    payload: UsernameSetRequest,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> SuccessResponse[UsernameSetData]:
+    """Choose a unique username for an account that does not have one yet."""
+    updated = await service.set_username(
+        user=current_user,
+        username=payload.username,
+        db=db,
+    )
+    assert updated.username is not None
+    return success_response(
+        message="Username set successfully.",
+        data=UsernameSetData(username=updated.username),
+    )
+
+
 @router.patch(
     "/username",
     response_model=SuccessResponse[UsernameChangeData],
@@ -229,6 +274,7 @@ async def change_username(
         new_username=payload.username,
         db=db,
     )
+    assert updated.username is not None
     assert updated.username_changed_at is not None
     return success_response(
         message="Username updated successfully.",
