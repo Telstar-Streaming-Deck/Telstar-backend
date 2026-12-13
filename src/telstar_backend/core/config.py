@@ -68,6 +68,12 @@ class Settings(BaseSettings):
     TWITCH_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/twitch/callback"
     TWITCH_HTTP_TIMEOUT_SECONDS: float = 10.0
 
+    # Google
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/google/callback"
+    GOOGLE_HTTP_TIMEOUT_SECONDS: float = 10.0
+
     # SMTP (Resend)
     SMTP_HOST: str = "smtp.resend.com"
     SMTP_PORT: int = 587
@@ -90,6 +96,9 @@ class Settings(BaseSettings):
     def is_twitch_configured(self) -> bool:
         return bool(self.TWITCH_CLIENT_ID and self.TWITCH_CLIENT_SECRET)
 
+    @property
+    def is_google_configured(self) -> bool:
+        return bool(self.GOOGLE_CLIENT_ID and self.GOOGLE_CLIENT_SECRET)
 
 @lru_cache
 def get_settings() -> Settings:
