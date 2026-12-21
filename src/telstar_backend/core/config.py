@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     OAUTH_STATE_TTL_SECONDS: int = 600
     OAUTH_STATE_COOKIE_NAME: str = "oauth_state"
     OAUTH_LOGIN_CODE_TTL_SECONDS: int = 60
+    TOKEN_ENCRYPTION_KEY: str = ""
 
     # Twitch
     TWITCH_CLIENT_ID: str = ""

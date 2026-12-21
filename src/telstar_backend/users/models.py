@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     Uuid,
+    Text,
     false,
     func,
     true,
@@ -161,6 +162,14 @@ class OAuthAccount(Base):
         default=None,
         nullable=True,
     )
+    access_token_enc: Mapped[str | None] = mapped_column(Text, default=None, nullable=True)
+    refresh_token_enc: Mapped[str | None] = mapped_column(Text, default=None, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=None,
+        nullable=True,
+    )
+    scopes: Mapped[str | None] = mapped_column(Text, default=None, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
