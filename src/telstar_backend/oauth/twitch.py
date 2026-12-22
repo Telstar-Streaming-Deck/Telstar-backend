@@ -13,6 +13,7 @@ TWITCH_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 TWITCH_USERINFO_URL = "https://id.twitch.tv/oauth2/userinfo"
 TWITCH_REVOKE_URL = "https://id.twitch.tv/oauth2/revoke"
 TWITCH_LOGIN_SCOPES = ("openid", "user:read:email")
+TWITCH_LINK_SCOPES = ("openid", "channel:read:stream_key", "channel:manage:broadcast")
 TWITCH_USERINFO_CLAIMS = {
     "userinfo": {
         "email": None,
@@ -43,20 +44,32 @@ class TwitchIdentity:
     email_verified: bool
     avatar_url: str | None
 
+@dataclass(frozen=True)
+class TwitchTokens:
+    access_token: str
+    refresh_token: str | None
+    expires_in: int
+    scopes: tuple[str, ...]
 
-def build_authorize_url(state: str) -> str:
-    """Build the Twitch consent page URL for Login with Twitch."""
-    query = urlencode(
-        {
-            "client_id": settings.TWITCH_CLIENT_ID,
-            "redirect_uri": settings.TWITCH_REDIRECT_URI,
-            "response_type": "code",
-            "scope": " ".join(TWITCH_LOGIN_SCOPES),
-            "claims": json.dumps(TWITCH_USERINFO_CLAIMS, separators=(",", ":")),
-            "state": state,
-        }
-    )
-    return f"{TWITCH_AUTHORIZE_URL}?{query}"
+
+def build_authorize_url(
+    state: str,
+    *,
+    scopes: tuple[str, ...] = TWITCH_LOGIN_SCOPES,
+    redirect_uri: str | None = None,
+    force_verify: bool = False,
+) -> str:
+    params = {
+        "client_id": settings.TWITCH_CLIENT_ID,
+        "redirect_uri": redirect_uri or settings.TWITCH_REDIRECT_URI,
+        "response_type": "code",
+        "scope": " ".join(scopes),
+        "claims": json.dumps(TWITCH_USERINFO_CLAIMS, separators=(",", ":")),
+        "state": state,
+    }
+    if force_verify:
+        params["force_verify"] = "true"
+    return f"{TWITCH_AUTHORIZE_URL}?{urlencode(params)}"
 
 
 class TwitchOAuthClient:
@@ -84,8 +97,8 @@ class TwitchOAuthClient:
         except httpx.HTTPError as exc:
             raise TwitchOAuthError(f"Could not reach Twitch: {exc.__class__.__name__}.") from exc
 
-    async def exchange_code(self, code: str) -> str:
-        """Exchange an authorization code for a Twitch access token."""
+    async def exchange_code_for_tokens(self, code: str, *, redirect_uri: str) -> TwitchTokens:
+        """Exchange an authorization code for access + refresh tokens."""
         response = await self._request(
             "POST",
             TWITCH_TOKEN_URL,
@@ -94,17 +107,30 @@ class TwitchOAuthClient:
                 "client_secret": settings.TWITCH_CLIENT_SECRET,
                 "code": code,
                 "grant_type": "authorization_code",
-                "redirect_uri": settings.TWITCH_REDIRECT_URI,
+                "redirect_uri": redirect_uri,
             },
         )
         if response.status_code in {400, 401, 403}:
             raise TwitchAuthError("Twitch rejected the authorization code.", response.status_code)
         if response.status_code != 200:
             raise TwitchOAuthError("Twitch token endpoint failed.", response.status_code)
-        access_token = response.json().get("access_token")
+        body = response.json()
+        access_token = body.get("access_token")
         if not isinstance(access_token, str) or not access_token:
             raise TwitchOAuthError("Twitch token response did not include an access token.")
-        return access_token
+        return TwitchTokens(
+            access_token=access_token,
+            refresh_token=body.get("refresh_token") or None,
+            expires_in=int(body.get("expires_in") or 0),
+            scopes=tuple(body.get("scope") or ()),
+        )
+
+    async def exchange_code(self, code: str) -> str:
+        """Exchange a login authorization code for a Twitch access token."""
+        tokens = await self.exchange_code_for_tokens(
+            code, redirect_uri=settings.TWITCH_REDIRECT_URI
+        )
+        return tokens.access_token
 
     async def get_identity(self, access_token: str) -> TwitchIdentity:
         """Fetch the Twitch user's id, email, and email verification status."""

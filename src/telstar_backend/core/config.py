@@ -62,12 +62,14 @@ class Settings(BaseSettings):
     OAUTH_STATE_COOKIE_NAME: str = "oauth_state"
     OAUTH_LOGIN_CODE_TTL_SECONDS: int = 60
     TOKEN_ENCRYPTION_KEY: str = ""
+    FRONTEND_SOCIAL_REDIRECT_URL: str = "http://localhost:5173/settings/connections"
 
     # Twitch
     TWITCH_CLIENT_ID: str = ""
     TWITCH_CLIENT_SECRET: str = ""
     TWITCH_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/twitch/callback"
     TWITCH_HTTP_TIMEOUT_SECONDS: float = 10.0
+    TWITCH_LINK_REDIRECT_URI: str = "http://localhost:8000/api/v1/social/twitch/callback"
 
     # Google
     GOOGLE_CLIENT_ID: str = ""

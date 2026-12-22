@@ -16,6 +16,7 @@ from telstar_backend.core.redis import RedisClient, redis_client
 from telstar_backend.core.responses import register_exception_handlers
 from telstar_backend.oauth.google import google_oauth_client
 from telstar_backend.oauth.google_router import router as google_oauth_router
+from telstar_backend.oauth.link_router import router as social_link_router
 from telstar_backend.oauth.router import router as oauth_router
 from telstar_backend.oauth.twitch import twitch_oauth_client
 
@@ -76,6 +77,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(oauth_router)
 app.include_router(google_oauth_router)
+app.include_router(social_link_router)
 
 
 @app.get("/health", tags=["health"])
