@@ -459,6 +459,7 @@ async def reset_password(
         )
 
     user.hashed_password = await asyncio.to_thread(hash_password, new_password)
+    user.has_password = True
     await db.commit()
     await revoke_user_tokens(user.id, db, redis)
 
@@ -488,6 +489,7 @@ async def change_password(
         )
 
     user.hashed_password = await asyncio.to_thread(hash_password, new_password)
+    user.has_password = True
     await db.commit()
     new_tv = await revoke_user_tokens(user.id, db, redis)
     return issue_session_tokens(user_id=user.id, token_version=new_tv, response=response)

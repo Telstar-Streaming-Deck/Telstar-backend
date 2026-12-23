@@ -121,6 +121,7 @@ async def _find_or_create_user(*, identity: TwitchIdentity, db: AsyncSession) ->
             id=uuid.uuid4(),
             email=email,
             hashed_password=await _unusable_password_hash(),
+            has_password=False,
             is_active=True,
             is_verified=True,
         )
@@ -144,6 +145,7 @@ async def _find_or_create_user(*, identity: TwitchIdentity, db: AsyncSession) ->
             raise OAuthLoginError("different_twitch_account")
         if not user.is_verified:
             user.hashed_password = await _unusable_password_hash()
+            user.has_password = False
             user.is_verified = True
 
     db.add(

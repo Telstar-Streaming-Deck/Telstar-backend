@@ -57,16 +57,19 @@ class Settings(BaseSettings):
     USERNAME_CHANGE_COOLDOWN_DAYS: int = 60
 
     # Social Login (OAuth)
-    FRONTEND_OAUTH_CALLBACK_URL: str = "http://localhost:5173/auth/callback"
+    FRONTEND_OAUTH_CALLBACK_URL: str = "http://localhost:3000/auth/callback"
     OAUTH_STATE_TTL_SECONDS: int = 600
     OAUTH_STATE_COOKIE_NAME: str = "oauth_state"
     OAUTH_LOGIN_CODE_TTL_SECONDS: int = 60
+    TOKEN_ENCRYPTION_KEY: str = ""
+    FRONTEND_SOCIAL_REDIRECT_URL: str = "http://localhost:3000/settings/connections"
 
     # Twitch
     TWITCH_CLIENT_ID: str = ""
     TWITCH_CLIENT_SECRET: str = ""
     TWITCH_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/twitch/callback"
     TWITCH_HTTP_TIMEOUT_SECONDS: float = 10.0
+    TWITCH_LINK_REDIRECT_URI: str = "http://localhost:8000/api/v1/social/twitch/callback"
 
     # Google
     GOOGLE_CLIENT_ID: str = ""

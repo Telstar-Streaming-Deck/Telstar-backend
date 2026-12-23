@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     false,
@@ -60,6 +61,12 @@ class User(Base):
     )
     hashed_password: Mapped[str] = mapped_column(
         String(255),
+        nullable=False,
+    )
+    has_password: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
         nullable=False,
     )
     is_active: Mapped[bool] = mapped_column(
@@ -161,6 +168,14 @@ class OAuthAccount(Base):
         default=None,
         nullable=True,
     )
+    access_token_enc: Mapped[str | None] = mapped_column(Text, default=None, nullable=True)
+    refresh_token_enc: Mapped[str | None] = mapped_column(Text, default=None, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=None,
+        nullable=True,
+    )
+    scopes: Mapped[str | None] = mapped_column(Text, default=None, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
