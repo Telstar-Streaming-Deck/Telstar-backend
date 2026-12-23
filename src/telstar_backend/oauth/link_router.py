@@ -11,7 +11,12 @@ from telstar_backend.core.responses import AppError, SuccessResponse, success_re
 from telstar_backend.core.token_version import CurrentUser
 from telstar_backend.oauth import link_service
 from telstar_backend.oauth.service import OAuthLoginError
-from telstar_backend.oauth.twitch import TwitchOAuthClientDep
+from telstar_backend.oauth.twitch import (
+    TwitchAuthError,
+    TwitchOAuthClientDep,
+    TwitchOAuthError,
+)
+from telstar_backend.oauth.twitch_tokens import get_twitch_access
 
 SOCIAL_PREFIX = "/api/v1/social"
 router = APIRouter(prefix=f"{SOCIAL_PREFIX}/twitch", tags=["social"])
@@ -96,3 +101,41 @@ async def twitch_link_callback(
     except OAuthLoginError as exc:
         return _frontend_redirect(error=exc.reason)
     return _frontend_redirect(status="linked")
+
+class TwitchChannelData(BaseModel):
+    broadcaster_login: str
+    title: str
+    game_name: str
+    broadcaster_language: str
+
+
+@router.get("/channel", response_model=SuccessResponse[TwitchChannelData])
+async def get_twitch_channel(
+    user: CurrentUser,
+    db: DbSession,
+    redis: RedisClient,
+    client: TwitchOAuthClientDep,
+) -> SuccessResponse[TwitchChannelData]:
+    access = await get_twitch_access(user_id=user.id, db=db, redis=redis, client=client)
+    try:
+        channel = await client.get_channel(access.access_token, access.broadcaster_id)
+    except TwitchAuthError:
+        access = await get_twitch_access(
+            user_id=user.id, db=db, redis=redis, client=client, force_refresh=True
+        )
+        channel = await client.get_channel(access.access_token, access.broadcaster_id)
+    except TwitchOAuthError as exc:
+        raise AppError(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="TWITCH_UNAVAILABLE",
+            message="Twitch is not responding. Try again shortly.",
+        ) from exc
+    return success_response(
+        message="Twitch channel.",
+        data=TwitchChannelData(
+            broadcaster_login=channel.get("broadcaster_login", ""),
+            title=channel.get("title", ""),
+            game_name=channel.get("game_name", ""),
+            broadcaster_language=channel.get("broadcaster_language", ""),
+        ),
+    )

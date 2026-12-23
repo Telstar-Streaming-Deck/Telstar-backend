@@ -12,6 +12,7 @@ TWITCH_AUTHORIZE_URL = "https://id.twitch.tv/oauth2/authorize"
 TWITCH_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 TWITCH_USERINFO_URL = "https://id.twitch.tv/oauth2/userinfo"
 TWITCH_REVOKE_URL = "https://id.twitch.tv/oauth2/revoke"
+TWITCH_HELIX_URL = "https://api.twitch.tv/helix"
 TWITCH_LOGIN_SCOPES = ("openid", "user:read:email")
 TWITCH_LINK_SCOPES = ("openid", "channel:read:stream_key", "channel:manage:broadcast")
 TWITCH_USERINFO_CLAIMS = {
@@ -71,6 +72,17 @@ def build_authorize_url(
         params["force_verify"] = "true"
     return f"{TWITCH_AUTHORIZE_URL}?{urlencode(params)}"
 
+def _parse_tokens(body: dict[str, Any]) -> TwitchTokens:
+    access_token = body.get("access_token")
+    if not isinstance(access_token, str) or not access_token:
+        raise TwitchOAuthError("Twitch token response did not include an access token.")
+    scope = body.get("scope") or ()
+    return TwitchTokens(
+        access_token=access_token,
+        refresh_token=body.get("refresh_token") or None,
+        expires_in=int(body.get("expires_in") or 0),
+        scopes=tuple(scope) if isinstance(scope, list) else tuple(str(scope).split()),
+    )
 
 class TwitchOAuthClient:
     """Thin async wrapper around the Twitch OAuth / OIDC endpoints used for login."""
@@ -114,16 +126,45 @@ class TwitchOAuthClient:
             raise TwitchAuthError("Twitch rejected the authorization code.", response.status_code)
         if response.status_code != 200:
             raise TwitchOAuthError("Twitch token endpoint failed.", response.status_code)
-        body = response.json()
-        access_token = body.get("access_token")
-        if not isinstance(access_token, str) or not access_token:
-            raise TwitchOAuthError("Twitch token response did not include an access token.")
-        return TwitchTokens(
-            access_token=access_token,
-            refresh_token=body.get("refresh_token") or None,
-            expires_in=int(body.get("expires_in") or 0),
-            scopes=tuple(body.get("scope") or ()),
+        return _parse_tokens(response.json())
+
+    async def refresh_tokens(self, refresh_token: str) -> TwitchTokens:
+        """Use a refresh token to get a new access token (and usually a new refresh token)."""
+        response = await self._request(
+            "POST",
+            TWITCH_TOKEN_URL,
+            data={
+                "client_id": settings.TWITCH_CLIENT_ID,
+                "client_secret": settings.TWITCH_CLIENT_SECRET,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
         )
+        if response.status_code in {400, 401}:
+            raise TwitchAuthError("Twitch rejected the refresh token.", response.status_code)
+        if response.status_code != 200:
+            raise TwitchOAuthError("Twitch token refresh failed.", response.status_code)
+        return _parse_tokens(response.json())
+
+    async def get_channel(self, access_token: str, broadcaster_id: str) -> dict[str, Any]:
+        """Fetch the user's channel info (title, category, language)."""
+        response = await self._request(
+            "GET",
+            f"{TWITCH_HELIX_URL}/channels",
+            params={"broadcaster_id": broadcaster_id},
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Client-Id": settings.TWITCH_CLIENT_ID,
+            },
+        )
+        if response.status_code == 401:
+            raise TwitchAuthError("Twitch access token is invalid.", 401)
+        if response.status_code != 200:
+            raise TwitchOAuthError("Twitch channel request failed.", response.status_code)
+        data = response.json().get("data") or []
+        if not data:
+            raise TwitchOAuthError("Twitch channel not found.")
+        return data[0]
 
     async def exchange_code(self, code: str) -> str:
         """Exchange a login authorization code for a Twitch access token."""
