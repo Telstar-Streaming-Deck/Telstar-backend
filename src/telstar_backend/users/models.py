@@ -63,6 +63,12 @@ class User(Base):
         String(255),
         nullable=False,
     )
+    has_password: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
+        nullable=False,
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         default=True,
