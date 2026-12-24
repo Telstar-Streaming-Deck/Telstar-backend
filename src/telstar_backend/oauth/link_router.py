@@ -118,12 +118,13 @@ async def get_twitch_channel(
 ) -> SuccessResponse[TwitchChannelData]:
     access = await get_twitch_access(user_id=user.id, db=db, redis=redis, client=client)
     try:
-        channel = await client.get_channel(access.access_token, access.broadcaster_id)
-    except TwitchAuthError:
-        access = await get_twitch_access(
-            user_id=user.id, db=db, redis=redis, client=client, force_refresh=True
-        )
-        channel = await client.get_channel(access.access_token, access.broadcaster_id)
+        try:
+            channel = await client.get_channel(access.access_token, access.broadcaster_id)
+        except TwitchAuthError:
+            access = await get_twitch_access(
+                user_id=user.id, db=db, redis=redis, client=client, force_refresh=True
+            )
+            channel = await client.get_channel(access.access_token, access.broadcaster_id)
     except TwitchOAuthError as exc:
         raise AppError(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
