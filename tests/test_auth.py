@@ -173,6 +173,8 @@ class AuthFakeDb:
             user.id = uuid.uuid4()
         if user.token_version is None:
             user.token_version = 0
+        if user.has_password is None:
+            user.has_password = True
         if user.created_at is None:
             user.created_at = datetime.now(UTC)
         if user.updated_at is None:
@@ -859,3 +861,42 @@ def test_otp_and_cooldown_remain_in_redis_even_if_email_fails(auth_client: Any) 
     )
     assert bad_try.status_code == 400
     assert "4 attempt(s) remaining" in bad_try.json()["error"]["details"]
+
+
+def test_me_returns_current_user_profile(auth_client: Any) -> None:
+    client, db, _redis, mailer = auth_client
+
+    anon = client.get("/api/v1/auth/me")
+    assert anon.status_code == 401
+
+    bad_token = client.get("/api/v1/auth/me", headers={"Authorization": "Bearer not-a-token"})
+    assert bad_token.status_code == 401
+
+    access = _register_verify_login(client, mailer, "grace@example.com")
+    headers = {"Authorization": f"Bearer {access}"}
+    grace = next(u for u in db.users.values() if u.email == "grace@example.com")
+
+    me = client.get("/api/v1/auth/me", headers=headers)
+    assert me.status_code == 200
+    body = me.json()
+    assert body["success"] is True
+    data = body["data"]
+    assert set(data) == {
+        "id",
+        "email",
+        "username",
+        "is_verified",
+        "has_password",
+        "username_changed_at",
+        "created_at",
+    }
+    assert data["id"] == str(grace.id)
+    assert data["email"] == "grace@example.com"
+    assert data["username"] is None
+    assert data["is_verified"] is True
+    assert data["has_password"] is True
+    assert data["username_changed_at"] is None
+
+    client.post("/api/v1/auth/username", headers=headers, json={"username": "grace_01"})
+    again = client.get("/api/v1/auth/me", headers=headers)
+    assert again.json()["data"]["username"] == "grace_01"

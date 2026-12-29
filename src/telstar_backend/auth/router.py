@@ -17,6 +17,7 @@ from telstar_backend.auth.schemas import (
     UsernameChangeRequest,
     UsernameSetData,
     UsernameSetRequest,
+    UserProfileData,
     UserPublicData,
 )
 from telstar_backend.core.config import settings
@@ -284,4 +285,16 @@ async def change_username(
             username=updated.username,
             username_changed_at=updated.username_changed_at,
         ),
+    )
+
+
+@router.get(
+    "/me",
+    response_model=SuccessResponse[UserProfileData],
+)
+async def get_me(current_user: CurrentUser) -> SuccessResponse[UserProfileData]:
+    #return the current authenticated user's profile data
+    return success_response(
+        message="User profile fetched successfully.",
+        data=UserProfileData.model_validate(current_user, from_attributes=True),
     )

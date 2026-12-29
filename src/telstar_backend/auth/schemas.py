@@ -109,6 +109,16 @@ class UserPublicData(BaseModel):
     is_verified: bool
 
 
+class UserProfileData(BaseModel):
+    id: uuid.UUID
+    email: str
+    username: str | None = None
+    is_verified: bool
+    has_password: bool
+    username_changed_at: datetime | None = None
+    created_at: datetime
+
+
 class AccessTokenData(BaseModel):
     """Token payload returned in body on login, refresh, and password change."""
 
